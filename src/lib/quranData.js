@@ -4,14 +4,14 @@
  * الترخيص: MIT
  */
 
-import quranDataRaw from "../../quran_complete_data.json";
-
+// ✅ جلب البيانات من public/quran_complete_data.json عبر fetch لتسريع إقلاع التطبيق مع بقائه مخزناً أوفلاين في Service Worker
+const QURAN_DATA_URL = `${import.meta.env.BASE_URL}quran_complete_data.json`;
 const CACHE_KEY = "quran_processed_data_v2";
 let _data = null;
 let _loadingPromise = null;
 
 /**
- * معالجة البيانات الخام من ملف mainDataQuran.json
+ * معالجة البيانات الخام من ملف quran_complete_data.json
  */
 function processRawData(raw) {
   console.log("🔍 Raw data type:", Array.isArray(raw) ? "Array" : typeof raw);
@@ -232,7 +232,7 @@ export async function initQuranData() {
   if (_loadingPromise) return _loadingPromise;
 
   _loadingPromise = (async () => {
-    // 1) محاولة التحميل من الكاش (كان مفقوداً تماماً في النسخة السابقة)
+    // 1) محاولة التحميل من الكاش المحلي إن وُجد
     try {
       const cached = localStorage.getItem(CACHE_KEY);
       if (cached) {
@@ -249,14 +249,19 @@ export async function initQuranData() {
       console.warn("⚠️ تعذّر قراءة الكاش (سنتابعه بالمعالجة):", e);
     }
 
-    // 2) معالجة من الملف المحلي
+    // 2) جلب ومعالجة ملف المصحف من public/ (يُخدَّم من كاش Service Worker تلقائياً عند انقطاع الإنترنت)
     try {
-      console.log("⏳ جاري معالجة بيانات المصحف...");
+      console.log("⏳ جاري جلب ومعالجة بيانات المصحف...");
+      const response = await fetch(QURAN_DATA_URL);
+      if (!response.ok) {
+        throw new Error(`تعذّر تحميل ملف بيانات المصحف (${response.status})`);
+      }
+      const quranDataRaw = await response.json();
       const processed = processRawData(quranDataRaw);
       _data = processed;
       console.log(`✅ تمت المعالجة بنجاح: ${_data.totalVerses} آية، ${_data.surahList.length} سورة.`);
 
-      // 3) حفظ في الكاش (best-effort — قد يفشل بسبب الـ quota)
+      // 3) حفظ في localStorage كـ best-effort
       try {
         localStorage.setItem(CACHE_KEY, JSON.stringify(_data));
         console.log("💾 تم حفظ الكاش للاستخدام في المرات القادمة.");
@@ -266,7 +271,7 @@ export async function initQuranData() {
 
       return _data;
     } catch (e) {
-      console.error("❌ فشل في معالجة الملف المحلي:", e);
+      console.error("❌ فشل في تحميل أو معالجة ملف بيانات المصحف:", e);
       _data = null;
       _loadingPromise = null; // ✅ إعادة تعيين حتى يمكن إعادة المحاولة
       throw e;

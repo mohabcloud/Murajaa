@@ -1,5 +1,5 @@
 // src/App.jsx
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Toaster } from "sonner";
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClientInstance } from '@/lib/query-client';
@@ -8,9 +8,15 @@ import PageNotFound from './lib/PageNotFound';
 import ScrollToTop from './components/ScrollToTop';
 import Home from '@/pages/Home';
 import SplashScreen from '@/components/SplashScreen';
+import { initQuranData } from '@/lib/quranData';
 
 function App() {
   const [showSplash, setShowSplash] = useState(true);
+
+  // ✅ تحميل بيانات المصحف في الخلفية فور فتح التطبيق أثناء عرض شاشة البداية (٣.٥ ثانية كاملة)
+  useEffect(() => {
+    initQuranData().catch(() => {});
+  }, []);
 
   const handleSplashFinish = () => {
     setShowSplash(false);

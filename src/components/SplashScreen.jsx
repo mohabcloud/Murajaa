@@ -1,9 +1,17 @@
 // src/components/SplashScreen.jsx
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useMemo } from 'react';
 
 const SplashScreen = ({ onFinish }) => {
   const [stage, setStage] = useState(0);
   const [isMobile, setIsMobile] = useState(false);
+
+  // ✅ توحيد لون شريط الحالة مع الحافة العلوية لتدرج شاشة البداية لإزالة الشريط المقطوع في الأعلى
+  useLayoutEffect(() => {
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', '#748C53');
+    }
+  }, []);
 
   // الكشف عن نوع الجهاز
   useEffect(() => {

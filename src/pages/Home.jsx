@@ -1,7 +1,7 @@
 // src/pages/Home.jsx
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { loadAllPlans, saveAllPlans, savePlan, deletePlan, loadActivePlan, setActivePlanId, mergeImportedPlans } from "@/lib/planStorage";
-import { initQuranData } from "@/lib/quranData";
+import { initQuranData, getQuranData } from "@/lib/quranData";
 import { syncPlanSchedule, toArabicNumbers, getLocalToday } from "@/lib/quranPlanEngine";
 import CreatePlanForm from "@/components/quran/CreatePlanForm";
 import Dashboard from "@/components/quran/Dashboard";
@@ -63,13 +63,31 @@ function normalizeAndSyncPlans(rawPlans) {
 }
 
 export default function Home() {
-  const [allPlans, setAllPlans] = useState([]);
-  const [activePlan, setActivePlan] = useState(null);
-  const [loading, setLoading] = useState(true);
+  // ✅ تهيئة فورية متزامنة إذا كانت بيانات المصحف قد حُمّلت بالفعل أثناء شاشة البداية (لمنع ومضة شاشة التحميل)
+  const [initialBoot] = useState(() => {
+    if (!getQuranData()) {
+      return { ready: false, plans: [], active: null, showCreate: false };
+    }
+    try {
+      const plans = normalizeAndSyncPlans(loadAllPlans());
+      const active = loadActivePlan();
+      return { ready: true, plans, active, showCreate: plans.length === 0 };
+    } catch (err) {
+      return { ready: false, plans: [], active: null, showCreate: false };
+    }
+  });
+
+  const [allPlans, setAllPlans] = useState(initialBoot.plans);
+  const [activePlan, setActivePlan] = useState(initialBoot.active);
+  const [loading, setLoading] = useState(!initialBoot.ready);
   const [error, setError] = useState(null);
-  const [isDark, setIsDark] = useState(false);
-  const [quranReady, setQuranReady] = useState(false);
-  const [showCreateForm, setShowCreateForm] = useState(false);
+  // ✅ قراءة الوضع المظلم متزامناً لمنع ومضة الوضع الفاتح وقفزة لون شريط الحالة
+  const [isDark, setIsDark] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("quran_dark_mode") === "true";
+  });
+  const [quranReady, setQuranReady] = useState(initialBoot.ready);
+  const [showCreateForm, setShowCreateForm] = useState(initialBoot.showCreate);
   const [editingPlan, setEditingPlan] = useState(null);
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
   const [driveConnected, setDriveConnected] = useState(false);
@@ -97,8 +115,10 @@ export default function Home() {
     ? draftPlanType
     : (activePlan?.planType || "review");
 
-  // ✅ تحديث الثيم ولون شريط الحالة في التطبيق المثبّت (theme-color) تلقائياً
-  useEffect(() => {
+  // ✅ مزامنة الثيم وكلاس dark ولون شريط الحالة قبل الرسم الأول (useLayoutEffect) ليتطابق تماماً مع خلفية الهيدر
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark);
+
     if (currentThemeType === "memorization") {
       document.documentElement.setAttribute("data-plan-theme", "memorization");
     } else {
@@ -108,8 +128,8 @@ export default function Home() {
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
       const color = isDark
-        ? (currentThemeType === "memorization" ? "#16130e" : "#0d1714")
-        : (currentThemeType === "memorization" ? "#ad8229" : "#1A6E5A");
+        ? (currentThemeType === "memorization" ? "#15130e" : "#0d1714")
+        : (currentThemeType === "memorization" ? "#fbf9f4" : "#f5f9f7");
       themeColorMeta.setAttribute("content", color);
     }
   }, [currentThemeType, isDark]);
@@ -300,6 +320,7 @@ export default function Home() {
   };
 
   useEffect(() => {
+    if (initialBoot.ready) return;
     async function init() {
       try {
         setLoading(true);
@@ -311,9 +332,6 @@ export default function Home() {
         const active = loadActivePlan();
         setActivePlan(active);
         setShowCreateForm(plans.length === 0);
-        const prefersDark = localStorage.getItem("quran_dark_mode") === "true";
-        setIsDark(prefersDark);
-        if (prefersDark) document.documentElement.classList.add("dark");
         setLoading(false);
       } catch (err) {
         console.error("خطأ في التهيئة:", err);
@@ -323,7 +341,7 @@ export default function Home() {
       }
     }
     init();
-  }, []);
+  }, [initialBoot.ready]);
 
   const toggleDarkMode = () => {
     const newVal = !isDark;
@@ -498,7 +516,8 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-background" dir="rtl">
-      <header className="sticky top-0 z-50 bg-background/85 backdrop-blur-xl border-b border-border/50">
+      {/* ✅ خلفية صلبة متطابقة تماماً مع شريط الحالة لمنع تغيّر لون الهيدر عند مرور البطاقات خلفه */}
+      <header className="sticky top-0 z-50 bg-background border-b border-border/50">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
           {/* الشعار والعنوان */}
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">

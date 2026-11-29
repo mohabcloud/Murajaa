@@ -9,6 +9,7 @@ import {
 } from "@/lib/quranData";
 import {
   initMushafLines,
+  getMushafLinesData,
   getPageLines,
   getPageUniqueAyahs,
   getPageFirstAndLastAyah,
@@ -92,9 +93,10 @@ export default function QuranInteractivePicker({
   initialSelection = null,
   onConfirm,
 }) {
-  const [loading, setLoading] = useState(true);
+  // ✅ عدم إعادة إظهار شاشة التحميل إذا كانت بيانات المصحف والسطور محمّلة مسبقاً
+  const [dataReady, setDataReady] = useState(() => Boolean(getQuranData() && getMushafLinesData()));
+  const [loading, setLoading] = useState(() => !(getQuranData() && getMushafLinesData()));
   const [error, setError] = useState(null);
-  const [dataReady, setDataReady] = useState(false);
 
   const [currentPage, setCurrentPage] = useState(targetStartPage || planStartPage || 1);
   const [startSelection, setStartSelection] = useState(null); // { surah, ayah, page }
@@ -138,13 +140,15 @@ export default function QuranInteractivePicker({
     };
   }, [open, clearHint]);
 
-  // تحميل بيانات المصحف وسطوره عند فتح النافذة
+  // تحميل بيانات المصحف وسطوره وخط مجمع الملك فهد عند فتح النافذة
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const alreadyCached = Boolean(getQuranData() && getMushafLinesData());
+
     async function loadAll() {
       try {
-        setLoading(true);
+        if (!alreadyCached) setLoading(true);
         setError(null);
         await Promise.all([initQuranData(), initMushafLines()]);
         if (!active) return;
@@ -278,7 +282,7 @@ export default function QuranInteractivePicker({
 
       const widthBased = isOpeningPage
         ? Math.max(15, Math.min(26, availW / 14.8))
-        : Math.max(12, Math.min(22, availW / 20.2));
+        : Math.max(12, Math.min(22, availW / 20.6));
 
       const heightBased = isOpeningPage
         ? Math.max(14, Math.min(26, (availH / Math.max(8, pageLines.length + 1)) / 1.78))
@@ -290,12 +294,13 @@ export default function QuranInteractivePicker({
       const ayahLines = container.querySelectorAll('[data-mushaf-ayah-line="true"]');
 
       let guard = 0;
-      while (size > 10.5 && guard < 26) {
+      while (size > 10.5 && guard < 28) {
         let needsShrink = container.scrollHeight > container.clientHeight + 1;
 
         if (!needsShrink) {
           for (const el of ayahLines) {
-            if (el.getBoundingClientRect().height > size * 2.45) {
+            // ✅ فحص الارتفاع الفعلي للسطر لمنع التفاف أي سطر على سطرين
+            if (el.scrollHeight > size * 2.15 || el.getBoundingClientRect().height > size * 2.15) {
               needsShrink = true;
               break;
             }
@@ -311,13 +316,16 @@ export default function QuranInteractivePicker({
 
     fitLines();
     let cancelled = false;
+    const onFontsDone = () => {
+      if (!cancelled) fitLines();
+    };
     if (document.fonts?.ready) {
-      document.fonts.ready.then(() => {
-        if (!cancelled) fitLines();
-      });
+      document.fonts.ready.then(onFontsDone);
     }
+    document.fonts?.addEventListener?.("loadingdone", onFontsDone);
     return () => {
       cancelled = true;
+      document.fonts?.removeEventListener?.("loadingdone", onFontsDone);
     };
   }, [currentPage, pageLines, linesBoxSize, isOpeningPage, open]);
 
@@ -738,7 +746,7 @@ export default function QuranInteractivePicker({
               </div>
             ) : (
               <div className="w-full max-w-[470px] h-full max-h-full bg-card rounded-2xl border border-primary/25 ring-1 ring-primary/10 shadow-sm flex flex-col justify-between px-3 py-2 sm:px-5 sm:py-3 overflow-hidden select-none">
-                {/* محتوى السطور الـ ١٥ (مقاس أفقياً ورأسياً بدقة) */}
+                {/* محتوى السطور الـ ١٥ (مقاس أفقياً ورأسياً بدقة مع shrink-0 لمنع ضغط الأسطر) */}
                 <div
                   ref={pageLinesRef}
                   dir="rtl"
@@ -753,7 +761,7 @@ export default function QuranInteractivePicker({
                       return (
                         <div
                           key={`h-${lineIdx}`}
-                          className="w-full flex items-center justify-center my-0.5"
+                          className="shrink-0 w-full flex items-center justify-center my-0.5"
                         >
                           <div className="w-full max-w-[92%] py-0.5 px-3 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center gap-2.5">
                             <span className="w-1.5 h-1.5 rotate-45 bg-primary/60 shrink-0" />
@@ -771,7 +779,7 @@ export default function QuranInteractivePicker({
                       return (
                         <div
                           key={`b-${lineIdx}`}
-                          className="w-full text-center leading-[1.65] text-foreground/95 text-[0.95em]"
+                          className="shrink-0 w-full text-center leading-[1.65] text-foreground/95 text-[0.95em]"
                         >
                           بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ
                         </div>
@@ -810,7 +818,7 @@ export default function QuranInteractivePicker({
                         <div
                           key={`a-${lineIdx}`}
                           data-mushaf-ayah-line="true"
-                          className={`w-full leading-[1.7] rounded-[5px] bg-primary/20 ${
+                          className={`shrink-0 w-full leading-[1.7] rounded-[5px] bg-primary/20 ${
                             isCentered ? "text-center" : "mushaf-line-justify"
                           }`}
                         >
@@ -844,7 +852,7 @@ export default function QuranInteractivePicker({
                       <div
                         key={`a-${lineIdx}`}
                         data-mushaf-ayah-line="true"
-                        className={`w-full leading-[1.7] ${
+                        className={`shrink-0 w-full leading-[1.7] ${
                           isCentered ? "text-center" : "mushaf-line-justify"
                         }`}
                       >

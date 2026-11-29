@@ -188,8 +188,12 @@
         scrollbar-width: thin;
         scrollbar-color: hsl(var(--border)) transparent;
     }
+    html {
+        @apply bg-background text-foreground;
+    }
+    /* ✅ إزالة transition-colors عن body لمنع بقاء شرائح لونية عالقة على أندرويد عند تبديل الوضع المظلم والتمرير */
     body {
-        @apply bg-background text-foreground font-body transition-colors duration-300;
+        @apply bg-background text-foreground font-body;
     }
 }
 
@@ -209,8 +213,6 @@
 }
 
 .mushaf-ayah-segment {
-    -webkit-box-decoration-break: clone;
-    box-decoration-break: clone;
     -webkit-tap-highlight-color: transparent;
 }
 

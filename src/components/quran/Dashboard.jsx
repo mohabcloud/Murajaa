@@ -5,6 +5,7 @@ import {
   getStats,
   getProgress,
   getTodayData,
+  getVersesBetween,
   recordDayProgressFlexible,
   skipDayProgress,
   undoDayProgress,
@@ -81,6 +82,23 @@ export default function Dashboard({ plan, allPlans, onPlanUpdate, onDeletePlan, 
   const activeRecordDay = recordDayDate
     ? (plan.schedule.find((d) => d.date === recordDayDate) || null)
     : null;
+
+  // ✅ حساب إزاحة آية البداية الفعلية داخل صفحة البدء لإرشاد المستخدم عند فتح واجهة المصحف
+  let activeStartVerseOffset = 0;
+  if (
+    activeRecordDay &&
+    activeRecordDay.status === "pending" &&
+    !activeRecordDay.isReviewDay &&
+    !activeRecordDay.isOff &&
+    activeRecordDay.targetStartPage
+  ) {
+    const planStart = plan.startPage || 1;
+    const versesBefore =
+      activeRecordDay.targetStartPage > planStart
+        ? getVersesBetween(planStart, activeRecordDay.targetStartPage - 1)
+        : 0;
+    activeStartVerseOffset = Math.max(0, (plan.completedVerses || 0) - versesBefore);
+  }
 
   const handleRecordDay = (day) => {
     if (!day?.date) return;
@@ -301,11 +319,11 @@ export default function Dashboard({ plan, allPlans, onPlanUpdate, onDeletePlan, 
         </div>
 
         {todayData && (
-          // ✅ ضبط الحشوة الداخلية على الهاتف (p-4 sm:p-6) مع min-w-0 لمنع تجاوز الحواف
-          <div className={`rounded-2xl border p-4 sm:p-6 min-w-0 ${
+          // ✅ خلفية مُعتمة (bg-card) مع طبقة لونية موحّدة لمنع انقسام لون البطاقة عند تبديل الوضع المظلم والتمرير
+          <div className={`rounded-2xl border p-4 sm:p-6 min-w-0 bg-card bg-gradient-to-b ${
             todayData.isOff
-              ? 'bg-secondary/50 border-border/40'
-              : 'bg-primary/5 border-primary/20'
+              ? 'from-secondary/50 to-secondary/50 border-border/40'
+              : 'from-primary/[0.06] to-primary/[0.06] border-primary/20'
           }`}>
             <div className="flex items-center justify-between gap-2 mb-3">
               <h3 className="font-bold text-foreground flex items-center gap-2">
@@ -426,6 +444,7 @@ export default function Dashboard({ plan, allPlans, onPlanUpdate, onDeletePlan, 
         }}
         day={activeRecordDay}
         planType={planType}
+        startVerseOffset={activeStartVerseOffset}
         onSave={handleSaveProgress}
         onSkip={handleSkipProgress}
         onUndo={handleUndoProgress}

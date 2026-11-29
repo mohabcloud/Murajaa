@@ -31,6 +31,7 @@ export default function FlexibleEntryPanel({
   onOpenChange,
   day,
   planType = "review",
+  startVerseOffset = 0,
   onSave,
   onSkip,
   onUndo,
@@ -461,6 +462,7 @@ export default function FlexibleEntryPanel({
         onOpenChange={setIsMushafOpen}
         targetStartPage={day?.targetStartPage || 1}
         targetEndPage={day?.targetEndPage || 604}
+        startVerseOffset={startVerseOffset}
         planStartPage={1}
         planEndPage={604}
         initialSelection={mushafSelection}

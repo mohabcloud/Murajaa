@@ -10,6 +10,7 @@ import {
 import {
   initMushafLines,
   getPageLines,
+  getPageUniqueAyahs,
   getPageFirstAndLastAyah,
 } from "@/lib/mushafLines";
 import { toArabicNumbers, formatQuranUnits } from "@/lib/utils";
@@ -84,6 +85,7 @@ export default function QuranInteractivePicker({
   onOpenChange,
   targetStartPage = 1,
   targetEndPage = 604,
+  startVerseOffset = 0,
   planStartPage = 1,
   planEndPage = 604,
   presetRange = null,
@@ -98,9 +100,11 @@ export default function QuranInteractivePicker({
   const [startSelection, setStartSelection] = useState(null); // { surah, ayah, page }
   const [endSelection, setEndSelection] = useState(null);     // { surah, ayah, page }
 
-  // ✅ تظليل الآية كاملة عبر جميع أسطرها عند التأشير بالماوس أو اللمس (بدون بقاء hover عالق على الهاتف)
+  // ✅ تظليل الآية كاملة عبر جميع أسطرها عند التأشير بالماوس أو اللمس + تظليل إرشادي مؤقت لآية البداية
   const [hoveredAyah, setHoveredAyah] = useState(null);
   const [pressedAyah, setPressedAyah] = useState(null);
+  const [hintAyahKey, setHintAyahKey] = useState(null);
+  const hintTimerRef = useRef(null);
 
   // ✅ لوحة القفز السريع (صفحة / سورة / جزء)
   const [showJumpPanel, setShowJumpPanel] = useState(false);
@@ -114,6 +118,25 @@ export default function QuranInteractivePicker({
 
   // ✅ تتبع السحب باللمس لتقليب الصفحات مثل المصحف الورقي
   const touchStartRef = useRef(null);
+
+  const clearHint = useCallback(() => {
+    if (hintTimerRef.current) {
+      clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
+    setHintAyahKey(null);
+  }, []);
+
+  // تنظيف المؤقت عند الإغلاق أو إلغاء التركيب
+  useEffect(() => {
+    if (!open) clearHint();
+    return () => {
+      if (hintTimerRef.current) {
+        clearTimeout(hintTimerRef.current);
+        hintTimerRef.current = null;
+      }
+    };
+  }, [open, clearHint]);
 
   // تحميل بيانات المصحف وسطوره عند فتح النافذة
   useEffect(() => {
@@ -165,10 +188,11 @@ export default function QuranInteractivePicker({
     [surahCumulativeStart]
   );
 
-  // ✅ تهيئة الصفحة والتحديد عند فتح المصحف
+  // ✅ تهيئة الصفحة والتظليل الإرشادي المؤقت لآية البداية (١.٨ ثانية) عند فتح المصحف
   useEffect(() => {
     if (!open || !dataReady) return;
 
+    clearHint();
     setShowJumpPanel(false);
     setSurahSearch("");
 
@@ -198,7 +222,17 @@ export default function QuranInteractivePicker({
     setStartSelection(null);
     setEndSelection(null);
     setCurrentPage(startPage);
-  }, [open, dataReady, initialSelection, presetRange, targetStartPage, planStartPage, planEndPage]);
+
+    const pageAyahs = getPageUniqueAyahs(startPage);
+    const startAyah = pageAyahs[startVerseOffset] || pageAyahs[0] || null;
+    if (startAyah) {
+      setHintAyahKey(`${startAyah.surah}:${startAyah.ayah}`);
+      hintTimerRef.current = setTimeout(() => {
+        setHintAyahKey(null);
+        hintTimerRef.current = null;
+      }, 1800);
+    }
+  }, [open, dataReady, initialSelection, presetRange, targetStartPage, startVerseOffset, planStartPage, planEndPage, clearHint]);
 
   // ✅ مراقبة عرض وارتفاع صندوق السطور الفعلي لتكييف حجم الخط بدقة
   useEffect(() => {
@@ -303,6 +337,7 @@ export default function QuranInteractivePicker({
 
   // النقر على أي كلمة/آية داخل الصفحة
   const handleAyahClick = (surah, ayah) => {
+    clearHint();
     setPressedAyah(null);
     const clicked = { surah, ayah, page: currentPage };
 
@@ -325,6 +360,7 @@ export default function QuranInteractivePicker({
 
   // ✅ زر سريع: تحديد الصفحة الحالية كاملة بضغطة واحدة
   const handleSelectFullPage = () => {
+    clearHint();
     const { first, last } = getPageFirstAndLastAyah(currentPage);
     if (!first || !last) return;
     setStartSelection(first);
@@ -333,6 +369,7 @@ export default function QuranInteractivePicker({
 
   // ✅ زر سريع: تمديد التحديد من نقطة البداية السابقة حتى نهاية الصفحة الحالية
   const handleExtendToPageEnd = () => {
+    clearHint();
     if (!startSelection) return;
     const { last } = getPageFirstAndLastAyah(currentPage);
     if (!last) return;
@@ -343,6 +380,7 @@ export default function QuranInteractivePicker({
   };
 
   const handleClearSelection = () => {
+    clearHint();
     setStartSelection(null);
     setEndSelection(null);
   };
@@ -372,10 +410,11 @@ export default function QuranInteractivePicker({
 
   const goToPage = useCallback(
     (p) => {
+      clearHint();
       const clamped = Math.max(planStartPage || 1, Math.min(planEndPage || 604, p));
       setCurrentPage(clamped);
     },
-    [planStartPage, planEndPage]
+    [planStartPage, planEndPage, clearHint]
   );
 
   const handlePrevPage = useCallback(() => goToPage(currentPage - 1), [currentPage, goToPage]);
@@ -431,7 +470,7 @@ export default function QuranInteractivePicker({
     }
   };
 
-  // ✅ تصفية السور في لوحة القفز السريع (مع إصلاح normalizeDigits)
+  // تصفية السور في لوحة القفز السريع
   const filteredSurahs = useMemo(() => {
     if (!surahSearch.trim()) return surahList;
     const q = surahSearch.trim();
@@ -478,6 +517,39 @@ export default function QuranInteractivePicker({
 
   const activeHoverKey = hoveredAyah || pressedAyah;
 
+  const renderClickableSegment = (seg, st, extraClass = "") => {
+    const [surah, ayah, text] = seg;
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        onClick={() => handleAyahClick(surah, ayah)}
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse") setHoveredAyah(st.key);
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse") {
+            setHoveredAyah((prev) => (prev === st.key ? null : prev));
+          }
+        }}
+        onPointerDown={(e) => {
+          if (e.pointerType !== "mouse") setPressedAyah(st.key);
+        }}
+        onPointerUp={() => setPressedAyah(null)}
+        onPointerCancel={() => setPressedAyah(null)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleAyahClick(surah, ayah);
+          }
+        }}
+        className={`mushaf-ayah-segment cursor-pointer ${extraClass}`}
+      >
+        {text}
+      </span>
+    );
+  };
+
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
@@ -494,7 +566,7 @@ export default function QuranInteractivePicker({
             تصفّح صفحات مصحف المدينة ذات الخمسة عشر سطراً وانقر لتحديد البداية والنهاية
           </DialogPrimitive.Description>
 
-          {/* ١. الشريط العلوي المدمج (مساحة كافية لاسم السورة كاملاً دون اقتصاص + الجزء + رقم الصفحة) */}
+          {/* ١. الشريط العلوي المدمج (اسم السورة + الجزء + رقم الصفحة + القفز السريع + إغلاق) */}
           <header className="shrink-0 bg-card border-b border-border/60 px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1 shrink-0">
               <button
@@ -706,7 +778,7 @@ export default function QuranInteractivePicker({
                       );
                     }
 
-                    // ٣) سطر آيات (تظليل متصل للآية كاملة عبر السطور ووصل المسافات داخل النطاق المحدد)
+                    // ٣) سطر آيات (تظليل فوري موحّد بلا فواصل أو تقطّع بين الآيات)
                     const isCentered = line.c === 1;
                     const segments = Array.isArray(line.g) ? line.g : [];
 
@@ -724,9 +796,49 @@ export default function QuranInteractivePicker({
                         gIdx >= startGlobalIdx &&
                         gIdx <= endGlobalIdx;
                       const isSelected = isStartOnly || isInRange;
-                      const isHovered = !isSelected && activeHoverKey === key;
-                      return { key, isStartOnly, isInRange, isSelected, isHovered };
+                      const isHint = !isSelected && hintAyahKey === key;
+                      const isHovered = !isSelected && !isHint && activeHoverKey === key;
+                      return { key, isStartOnly, isInRange, isSelected, isHint, isHovered };
                     });
+
+                    // ✅ إذا كان السطر بالكامل ضمن النطاق المحدد، يُظلَّل السطر ككتلة واحدة متصلة من الحافة للحافة
+                    const isFullLineInRange =
+                      segments.length > 0 && segStates.every((s) => s.isInRange);
+
+                    if (isFullLineInRange) {
+                      return (
+                        <div
+                          key={`a-${lineIdx}`}
+                          data-mushaf-ayah-line="true"
+                          className={`w-full leading-[1.7] rounded-[5px] bg-primary/20 ${
+                            isCentered ? "text-center" : "mushaf-line-justify"
+                          }`}
+                        >
+                          {segments.map((seg, segIdx) => (
+                            <React.Fragment key={`${segStates[segIdx].key}:${segIdx}`}>
+                              {renderClickableSegment(seg, segStates[segIdx])}
+                              {segIdx < segments.length - 1 ? " " : null}
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      );
+                    }
+
+                    // ✅ للسطور الجزئية: تجميع الآيات المتجاورة داخل النطاق في عنصر واحد متصل لمنع أي فجوات أو تقطّع
+                    const runs = [];
+                    for (let i = 0; i < segments.length; i++) {
+                      const seg = segments[i];
+                      const st = segStates[i];
+                      if (st.isInRange) {
+                        if (runs.length > 0 && runs[runs.length - 1].type === "range") {
+                          runs[runs.length - 1].items.push({ seg, st, idx: i });
+                        } else {
+                          runs.push({ type: "range", items: [{ seg, st, idx: i }] });
+                        }
+                      } else {
+                        runs.push({ type: "single", items: [{ seg, st, idx: i }] });
+                      }
+                    }
 
                     return (
                       <div
@@ -736,67 +848,34 @@ export default function QuranInteractivePicker({
                           isCentered ? "text-center" : "mushaf-line-justify"
                         }`}
                       >
-                        {segments.map((seg, segIdx) => {
-                          const [surah, ayah, text] = seg;
-                          const st = segStates[segIdx];
-                          const prevSt = segIdx > 0 ? segStates[segIdx - 1] : null;
-                          const nextSt = segIdx < segments.length - 1 ? segStates[segIdx + 1] : null;
-
-                          // ✅ توحيد التظليل دون فواصل بيضاء بين الآيات المتتالية في نفس السطر
-                          let segClass =
-                            "mushaf-ayah-segment cursor-pointer py-[1px] transition-colors duration-100 ";
-
-                          if (st.isStartOnly) {
-                            segClass += "bg-primary/25 text-foreground rounded-[5px]";
-                          } else if (st.isInRange) {
-                            segClass += "bg-primary/20 text-foreground";
-                            if (!prevSt?.isInRange) segClass += " rounded-s-[5px]";
-                            if (!nextSt?.isInRange) segClass += " rounded-e-[5px]";
-                          } else if (st.isHovered) {
-                            segClass += "bg-primary/10 text-foreground rounded-[5px]";
-                          }
-
-                          const bridgeSelectedSpace = Boolean(st.isInRange && nextSt?.isInRange);
-
-                          return (
-                            <React.Fragment key={`${st.key}:${segIdx}`}>
-                              <span
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => handleAyahClick(surah, ayah)}
-                                onPointerEnter={(e) => {
-                                  if (e.pointerType === "mouse") setHoveredAyah(st.key);
-                                }}
-                                onPointerLeave={(e) => {
-                                  if (e.pointerType === "mouse") {
-                                    setHoveredAyah((prev) => (prev === st.key ? null : prev));
-                                  }
-                                }}
-                                onPointerDown={(e) => {
-                                  if (e.pointerType !== "mouse") setPressedAyah(st.key);
-                                }}
-                                onPointerUp={() => setPressedAyah(null)}
-                                onPointerCancel={() => setPressedAyah(null)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    handleAyahClick(surah, ayah);
-                                  }
-                                }}
-                                className={segClass}
-                              >
-                                {text}
+                        {runs.map((run, runIdx) => (
+                          <React.Fragment key={`r-${runIdx}`}>
+                            {run.type === "range" ? (
+                              <span className="bg-primary/20 text-foreground rounded-[5px] py-[1px]">
+                                {run.items.map((item, itemIdx) => (
+                                  <React.Fragment key={`${item.st.key}:${item.idx}`}>
+                                    {renderClickableSegment(item.seg, item.st)}
+                                    {itemIdx < run.items.length - 1 ? " " : null}
+                                  </React.Fragment>
+                                ))}
                               </span>
-                              {segIdx < segments.length - 1 ? (
-                                bridgeSelectedSpace ? (
-                                  <span className="bg-primary/20 py-[1px]"> </span>
-                                ) : (
-                                  " "
-                                )
-                              ) : null}
-                            </React.Fragment>
-                          );
-                        })}
+                            ) : (
+                              (() => {
+                                const item = run.items[0];
+                                let singleClass = "py-[1px]";
+                                if (item.st.isStartOnly) {
+                                  singleClass = "bg-primary/25 text-foreground rounded-[5px] py-[1px]";
+                                } else if (item.st.isHint) {
+                                  singleClass = "bg-primary/25 text-foreground rounded-[5px] py-[1px] ring-1 ring-primary/40";
+                                } else if (item.st.isHovered) {
+                                  singleClass = "bg-primary/10 text-foreground rounded-[5px] py-[1px]";
+                                }
+                                return renderClickableSegment(item.seg, item.st, singleClass);
+                              })()
+                            )}
+                            {runIdx < runs.length - 1 ? " " : null}
+                          </React.Fragment>
+                        ))}
                       </div>
                     );
                   })}

@@ -45,23 +45,34 @@ export function getPageLines(pageNum) {
   return _linesData[String(pageNum)] || [];
 }
 
-// ✅ استخراج أول وآخر آية في صفحة معينة (لدعم التحديد السريع لصفحة كاملة أو نطاق صفحات)
-export function getPageFirstAndLastAyah(pageNum) {
+// ✅ استخراج قائمة الآيات الفريدة بالترتيب داخل صفحة معينة لتحديد موضع آية البداية بدقة
+export function getPageUniqueAyahs(pageNum) {
   const lines = getPageLines(pageNum);
-  let first = null;
-  let last = null;
+  const ayahs = [];
+  const seen = new Set();
 
   for (const line of lines) {
     if (line.t !== "a" || !Array.isArray(line.g)) continue;
     for (const seg of line.g) {
       const surah = seg[0];
       const ayah = seg[1];
-      if (!first) {
-        first = { surah, ayah, page: pageNum };
+      const key = `${surah}:${ayah}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        ayahs.push({ surah, ayah, page: pageNum });
       }
-      last = { surah, ayah, page: pageNum };
     }
   }
 
-  return { first, last };
+  return ayahs;
+}
+
+// ✅ استخراج أول وآخر آية في صفحة معينة (لدعم التحديد السريع لصفحة كاملة أو نطاق صفحات)
+export function getPageFirstAndLastAyah(pageNum) {
+  const ayahs = getPageUniqueAyahs(pageNum);
+  if (ayahs.length === 0) return { first: null, last: null };
+  return {
+    first: ayahs[0],
+    last: ayahs[ayahs.length - 1],
+  };
 }

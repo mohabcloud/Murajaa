@@ -1,306 +1,904 @@
 // src/components/QuranInteractivePicker.jsx
-import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { getQuranData, getPageTexts, initQuranData, getSurahName } from "@/lib/quranData";
-import { toArabicNumbers } from "@/lib/utils";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import {
+  getQuranData,
+  initQuranData,
+  getSurahName,
+  getSurahList,
+} from "@/lib/quranData";
+import {
+  initMushafLines,
+  getPageLines,
+  getPageFirstAndLastAyah,
+} from "@/lib/mushafLines";
+import { toArabicNumbers, formatQuranUnits } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight, X, ChevronsLeft, ChevronsRight } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  X,
+  Check,
+  RotateCcw,
+  BookOpen,
+  Search,
+  FileCheck2,
+  ArrowDownToLine,
+  ChevronDown,
+} from "lucide-react";
+
+const normalizeDigits = (val) => {
+  const map = {
+    "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+    "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
+    "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4",
+    "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9",
+  };
+  return String(val).replace(/[٠-٩۰-۹]/g, (d) => map[d] || d);
+};
+
+function normalizeArabic(text) {
+  if (!text) return "";
+  return text
+    .replace(/[أإآ]/g, "ا")
+    .replace(/[ىئ]/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatArabicVersesCount(count) {
+  if (count === 1) return "آية واحدة";
+  if (count === 2) return "آيتان";
+  const ar = toArabicNumbers(count);
+  const mod100 = count % 100;
+  if (mod100 >= 3 && mod100 <= 10) return `${ar} آيات`;
+  return `${ar} آية`;
+}
+
+// ✅ تنظيف اسم السورة لمنع تكرار كلمة "سورة"
+function getCleanSurahName(surahId) {
+  const raw = getSurahName(surahId) || `سورة ${toArabicNumbers(surahId)}`;
+  return raw.replace(/^سورة\s+/u, "").trim();
+}
+
+// ✅ تنسيق ملخص التحديد باسم السورة ورقم الآية بالأرقام العربية
+function formatSurahAyahRange(start, end) {
+  if (!start) return "";
+  const startName = getCleanSurahName(start.surah);
+  if (!end) {
+    return `${startName} · آية ${toArabicNumbers(start.ayah)}`;
+  }
+  const endName = getCleanSurahName(end.surah);
+  if (start.surah === end.surah) {
+    if (start.ayah === end.ayah) {
+      return `سورة ${startName} · آية ${toArabicNumbers(start.ayah)}`;
+    }
+    return `سورة ${startName} · من آية ${toArabicNumbers(start.ayah)} إلى ${toArabicNumbers(end.ayah)}`;
+  }
+  return `من ${startName} ${toArabicNumbers(start.ayah)} إلى ${endName} ${toArabicNumbers(end.ayah)}`;
+}
 
 export default function QuranInteractivePicker({
+  open = false,
+  onOpenChange,
   targetStartPage = 1,
   targetEndPage = 604,
   planStartPage = 1,
   planEndPage = 604,
   presetRange = null,
-  clearTrigger = 0,
-  onSelectionChange,
+  initialSelection = null,
+  onConfirm,
 }) {
   const [loading, setLoading] = useState(true);
-  const [currentPage, setCurrentPage] = useState(targetStartPage || planStartPage || 1);
-  const [startSelection, setStartSelection] = useState(null);
-  const [endSelection, setEndSelection] = useState(null);
-  const [pageData, setPageData] = useState(null);
-  const [surahName, setSurahName] = useState("");
-  const [pageTexts, setPageTexts] = useState([]);
   const [error, setError] = useState(null);
+  const [dataReady, setDataReady] = useState(false);
 
-  const quranData = useMemo(() => getQuranData(), []);
+  const [currentPage, setCurrentPage] = useState(targetStartPage || planStartPage || 1);
+  const [startSelection, setStartSelection] = useState(null); // { surah, ayah, page }
+  const [endSelection, setEndSelection] = useState(null);     // { surah, ayah, page }
 
+  // ✅ تظليل الآية كاملة عبر جميع أسطرها عند التأشير بالماوس أو اللمس (بدون بقاء hover عالق على الهاتف)
+  const [hoveredAyah, setHoveredAyah] = useState(null);
+  const [pressedAyah, setPressedAyah] = useState(null);
+
+  // ✅ لوحة القفز السريع (صفحة / سورة / جزء)
+  const [showJumpPanel, setShowJumpPanel] = useState(false);
+  const [jumpTab, setJumpTab] = useState("surah"); // 'surah' | 'page' | 'juz'
+  const [surahSearch, setSurahSearch] = useState("");
+  const [pageInput, setPageInput] = useState("");
+
+  // ✅ قياس العرض والارتفاع معاً لضمان احتواء الـ ١٥ سطراً بالكامل دون أي تمرير رأسي
+  const pageLinesRef = useRef(null);
+  const [linesBoxSize, setLinesBoxSize] = useState({ width: 0, height: 0 });
+
+  // ✅ تتبع السحب باللمس لتقليب الصفحات مثل المصحف الورقي
+  const touchStartRef = useRef(null);
+
+  // تحميل بيانات المصحف وسطوره عند فتح النافذة
   useEffect(() => {
-    async function loadData() {
+    if (!open) return;
+    let active = true;
+    async function loadAll() {
       try {
-        await initQuranData();
+        setLoading(true);
+        setError(null);
+        await Promise.all([initQuranData(), initMushafLines()]);
+        if (!active) return;
+        setDataReady(true);
         setLoading(false);
       } catch (err) {
-        setError(err.message);
+        if (!active) return;
+        setError(err.message || "تعذّر تحميل واجهة المصحف");
         setLoading(false);
       }
     }
-    loadData();
-  }, []);
+    loadAll();
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
+  // ✅ مسح حالة التأشير عند تغيير الصفحة أو إغلاق النافذة
   useEffect(() => {
-    if (!quranData || loading) return;
-    const texts = getPageTexts(currentPage);
-    setPageTexts(texts);
-    const info = quranData.pageMap[currentPage];
-    setPageData(info);
-    if (info?.startChapter) {
-      setSurahName(getSurahName(info.startChapter));
+    setHoveredAyah(null);
+    setPressedAyah(null);
+  }, [currentPage, open]);
+
+  const quranData = useMemo(() => (dataReady ? getQuranData() : null), [dataReady]);
+  const surahList = useMemo(() => (dataReady ? getSurahList() : []), [dataReady]);
+
+  // ✅ بناء جدول الترتيب العالمي التراكمي للآيات (١ إلى ٦٢٣٦) لدقة المقارنة والعدّ عبر السور والصفحات
+  const surahCumulativeStart = useMemo(() => {
+    if (!quranData?.surahVersesCount) return {};
+    const map = {};
+    let acc = 0;
+    for (let s = 1; s <= 114; s++) {
+      map[s] = acc;
+      acc += quranData.surahVersesCount[s] || 0;
     }
-  }, [currentPage, quranData, loading]);
+    return map;
+  }, [quranData]);
 
+  const getGlobalIndex = useCallback(
+    (surah, ayah) => (surahCumulativeStart[surah] ?? 0) + (ayah || 0),
+    [surahCumulativeStart]
+  );
+
+  // ✅ تهيئة الصفحة والتحديد عند فتح المصحف
   useEffect(() => {
-    if (loading || !quranData) return;
-    const startPage = targetStartPage || planStartPage || 1;
-    if (!startSelection) {
-      setStartSelection({ page: startPage, verseIndex: 0 });
-      setCurrentPage(startPage);
+    if (!open || !dataReady) return;
+
+    setShowJumpPanel(false);
+    setSurahSearch("");
+
+    if (initialSelection?.start && initialSelection?.end) {
+      setStartSelection(initialSelection.start);
+      setEndSelection(initialSelection.end);
+      setCurrentPage(
+        Math.max(planStartPage, Math.min(planEndPage, initialSelection.start.page || targetStartPage || 1))
+      );
+      return;
     }
-  }, [loading, quranData, targetStartPage, planStartPage]);
 
-  // ✅ تطبيق النطاق المقترح عند الضغط على زر التعبئة التلقائية
-  useEffect(() => {
-    if (loading || !quranData || !presetRange?.triggerKey) return;
-    const sPage = Math.max(planStartPage, Math.min(planEndPage, presetRange.startPage || 1));
-    const ePage = Math.max(sPage, Math.min(planEndPage, presetRange.endPage || sPage));
-    const endTexts = getPageTexts(ePage);
-    const eVerseIdx = Math.max(0, endTexts.length - 1);
+    if (presetRange?.startPage && presetRange?.endPage) {
+      const sPage = Math.max(planStartPage, Math.min(planEndPage, presetRange.startPage));
+      const ePage = Math.max(sPage, Math.min(planEndPage, presetRange.endPage));
+      const { first } = getPageFirstAndLastAyah(sPage);
+      const { last } = getPageFirstAndLastAyah(ePage);
+      if (first && last) {
+        setStartSelection(first);
+        setEndSelection(last);
+        setCurrentPage(sPage);
+        return;
+      }
+    }
 
-    setStartSelection({ page: sPage, verseIndex: 0 });
-    setEndSelection({ page: ePage, verseIndex: eVerseIdx });
-    setCurrentPage(sPage);
-  }, [presetRange?.triggerKey, presetRange?.startPage, presetRange?.endPage, loading, quranData, planStartPage, planEndPage]);
-
-  // ✅ مسح التحديد تلقائياً عند إعادة الضغط لإلغاء التعبئة
-  useEffect(() => {
-    if (loading || !quranData || !clearTrigger) return;
     const startPage = Math.max(planStartPage, Math.min(planEndPage, targetStartPage || planStartPage || 1));
-    setStartSelection({ page: startPage, verseIndex: 0 });
+    setStartSelection(null);
     setEndSelection(null);
     setCurrentPage(startPage);
-  }, [clearTrigger, loading, quranData, targetStartPage, planStartPage, planEndPage]);
+  }, [open, dataReady, initialSelection, presetRange, targetStartPage, planStartPage, planEndPage]);
 
-  const calculateVersesBetween = useCallback(
-    (startPage, startVerse, endPage, endVerse) => {
-      const clampedStart = Math.max(planStartPage, Math.min(planEndPage, startPage));
-      const clampedEnd = Math.max(planStartPage, Math.min(planEndPage, endPage));
+  // ✅ مراقبة عرض وارتفاع صندوق السطور الفعلي لتكييف حجم الخط بدقة
+  useEffect(() => {
+    if (!open || !dataReady) return;
+    const node = pageLinesRef.current;
+    if (!node) return;
 
-      if (clampedStart === clampedEnd) return endVerse - startVerse + 1;
-
-      let count = 0;
-      const startTexts = getPageTexts(clampedStart);
-      count += startTexts.length - startVerse;
-      for (let p = clampedStart + 1; p < clampedEnd; p++) {
-        count += getPageTexts(p).length;
+    const updateSize = () => {
+      const width = node.clientWidth;
+      const height = node.clientHeight;
+      if (width > 0 && height > 0) {
+        setLinesBoxSize((prev) =>
+          Math.abs(prev.width - width) < 1 && Math.abs(prev.height - height) < 1
+            ? prev
+            : { width, height }
+        );
       }
-      count += endVerse + 1;
-      return count;
+    };
+
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [open, dataReady, showJumpPanel]);
+
+  const pageLines = useMemo(
+    () => (dataReady ? getPageLines(currentPage) : []),
+    [dataReady, currentPage]
+  );
+
+  const pageInfo = quranData?.pageMap?.[currentPage] || null;
+  const headerSurahName = pageInfo?.startChapter ? getCleanSurahName(pageInfo.startChapter) : "القرآن الكريم";
+  const isOpeningPage = currentPage === 1 || currentPage === 2;
+
+  // ✅ ضبط حجم الخط أفقياً ورأسياً قبل الرسم لمنع التفاف السطور ومنع أي تمرير لأعلى أو أسفل
+  useLayoutEffect(() => {
+    const container = pageLinesRef.current;
+    if (!container || !linesBoxSize.width || !linesBoxSize.height || pageLines.length === 0) return;
+
+    const fitLines = () => {
+      const availW = Math.max(220, container.clientWidth);
+      const availH = Math.max(220, container.clientHeight);
+
+      const widthBased = isOpeningPage
+        ? Math.max(15, Math.min(26, availW / 14.8))
+        : Math.max(12, Math.min(22, availW / 20.2));
+
+      const heightBased = isOpeningPage
+        ? Math.max(14, Math.min(26, (availH / Math.max(8, pageLines.length + 1)) / 1.78))
+        : Math.max(11.5, Math.min(22, (availH / Math.max(1, pageLines.length)) / 1.72));
+
+      let size = Math.round(Math.min(widthBased, heightBased) * 10) / 10;
+      container.style.fontSize = `${size}px`;
+
+      const ayahLines = container.querySelectorAll('[data-mushaf-ayah-line="true"]');
+
+      let guard = 0;
+      while (size > 10.5 && guard < 26) {
+        let needsShrink = container.scrollHeight > container.clientHeight + 1;
+
+        if (!needsShrink) {
+          for (const el of ayahLines) {
+            if (el.getBoundingClientRect().height > size * 2.45) {
+              needsShrink = true;
+              break;
+            }
+          }
+        }
+
+        if (!needsShrink) break;
+        size = Math.round((size - 0.5) * 10) / 10;
+        container.style.fontSize = `${size}px`;
+        guard++;
+      }
+    };
+
+    fitLines();
+    let cancelled = false;
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) fitLines();
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [currentPage, pageLines, linesBoxSize, isOpeningPage, open]);
+
+  // حسابات التحديد الحالي
+  const startGlobalIdx = startSelection ? getGlobalIndex(startSelection.surah, startSelection.ayah) : null;
+  const endGlobalIdx = endSelection ? getGlobalIndex(endSelection.surah, endSelection.ayah) : null;
+
+  const versesCount = useMemo(() => {
+    if (startGlobalIdx == null || endGlobalIdx == null || endGlobalIdx < startGlobalIdx) return 0;
+    return endGlobalIdx - startGlobalIdx + 1;
+  }, [startGlobalIdx, endGlobalIdx]);
+
+  const selectionLabel = useMemo(
+    () => formatSurahAyahRange(startSelection, endSelection),
+    [startSelection, endSelection]
+  );
+
+  // النقر على أي كلمة/آية داخل الصفحة
+  const handleAyahClick = (surah, ayah) => {
+    setPressedAyah(null);
+    const clicked = { surah, ayah, page: currentPage };
+
+    // بدء تحديد جديد إذا لم يبدأ أو كان هناك نطاق مكتمل مسبقاً
+    if (!startSelection || (startSelection && endSelection)) {
+      setStartSelection(clicked);
+      setEndSelection(null);
+      return;
+    }
+
+    const clickedIdx = getGlobalIndex(surah, ayah);
+    if (clickedIdx >= startGlobalIdx) {
+      setEndSelection(clicked);
+    } else {
+      // إذا اختار آية تسبق البداية، يجعلها هي نقطة البداية الجديدة
+      setStartSelection(clicked);
+      setEndSelection(null);
+    }
+  };
+
+  // ✅ زر سريع: تحديد الصفحة الحالية كاملة بضغطة واحدة
+  const handleSelectFullPage = () => {
+    const { first, last } = getPageFirstAndLastAyah(currentPage);
+    if (!first || !last) return;
+    setStartSelection(first);
+    setEndSelection(last);
+  };
+
+  // ✅ زر سريع: تمديد التحديد من نقطة البداية السابقة حتى نهاية الصفحة الحالية
+  const handleExtendToPageEnd = () => {
+    if (!startSelection) return;
+    const { last } = getPageFirstAndLastAyah(currentPage);
+    if (!last) return;
+    const lastIdx = getGlobalIndex(last.surah, last.ayah);
+    if (lastIdx >= startGlobalIdx) {
+      setEndSelection(last);
+    }
+  };
+
+  const handleClearSelection = () => {
+    setStartSelection(null);
+    setEndSelection(null);
+  };
+
+  const handleConfirm = () => {
+    if (!startSelection || !endSelection || versesCount <= 0) return;
+    const startPage = Math.min(startSelection.page, endSelection.page);
+    const endPage = Math.max(startSelection.page, endSelection.page);
+
+    if (onConfirm) {
+      onConfirm({
+        type: "verses",
+        startPage,
+        endPage,
+        startSurah: startSelection.surah,
+        startAyah: startSelection.ayah,
+        endSurah: endSelection.surah,
+        endAyah: endSelection.ayah,
+        start: startSelection,
+        end: endSelection,
+        versesCount,
+        displayLabel: selectionLabel,
+      });
+    }
+    if (onOpenChange) onOpenChange(false);
+  };
+
+  const goToPage = useCallback(
+    (p) => {
+      const clamped = Math.max(planStartPage || 1, Math.min(planEndPage || 604, p));
+      setCurrentPage(clamped);
     },
     [planStartPage, planEndPage]
   );
 
-  const handleVerseClick = (verseIndex) => {
-    if (currentPage < planStartPage || currentPage > planEndPage) {
-      setCurrentPage(Math.max(planStartPage, Math.min(planEndPage, currentPage)));
-      return;
+  const handlePrevPage = useCallback(() => goToPage(currentPage - 1), [currentPage, goToPage]);
+  const handleNextPage = useCallback(() => goToPage(currentPage + 1), [currentPage, goToPage]);
+
+  // اختصارات لوحة المفاتيح على الكمبيوتر (الأسهم في اتجاه RTL)
+  useEffect(() => {
+    if (!open || showJumpPanel) return;
+    const onKeyDown = (e) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleNextPage();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        handlePrevPage();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, showJumpPanel, handleNextPage, handlePrevPage]);
+
+  // ✅ السحب باللمس لتقليب الصفحات (يميناً = الصفحة التالية، يساراً = الصفحة السابقة كالمصحف الورقي)
+  const handleTouchStart = (e) => {
+    if (e.touches.length !== 1) return;
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  };
+
+  const handleTouchMove = (e) => {
+    if (!touchStartRef.current || e.touches.length !== 1) return;
+    const dx = Math.abs(e.touches[0].clientX - touchStartRef.current.x);
+    const dy = Math.abs(e.touches[0].clientY - touchStartRef.current.y);
+    if (dx > 12 || dy > 12) {
+      setPressedAyah(null);
     }
+  };
 
-    if (!startSelection) {
-      setStartSelection({ page: currentPage, verseIndex });
-      setEndSelection(null);
-      return;
-    }
+  const handleTouchEnd = (e) => {
+    setPressedAyah(null);
+    if (!touchStartRef.current || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+    const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
 
-    if (startSelection && endSelection) {
-      setStartSelection({ page: currentPage, verseIndex });
-      setEndSelection(null);
-      onSelectionChange({
-        type: "verses",
-        startPage: currentPage,
-        startVerse: verseIndex + 1,
-        endPage: currentPage,
-        endVerse: verseIndex + 1,
-        versesCount: 0,
-        displayLabel: "",
-      });
-      return;
-    }
-
-    if (startSelection && !endSelection) {
-      const startPage = startSelection.page;
-      const startVerse = startSelection.verseIndex;
-      const endPage = currentPage;
-      const endVerse = verseIndex;
-
-      if (endPage > startPage || (endPage === startPage && endVerse >= startVerse)) {
-        setEndSelection({ page: endPage, verseIndex: endVerse });
-        const versesCount = calculateVersesBetween(startPage, startVerse, endPage, endVerse);
-        onSelectionChange({
-          type: "verses",
-          startPage,
-          startVerse: startVerse + 1,
-          endPage,
-          endVerse: endVerse + 1,
-          versesCount,
-          displayLabel: `من ص ${toArabicNumbers(startPage)} آية ${toArabicNumbers(startVerse + 1)} إلى ص ${toArabicNumbers(endPage)} آية ${toArabicNumbers(endVerse + 1)}`,
-        });
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      if (dx > 0) {
+        handleNextPage();
       } else {
-        setStartSelection({ page: currentPage, verseIndex });
-        setEndSelection(null);
+        handlePrevPage();
       }
     }
   };
 
-  const clearSelection = () => {
-    const startPage = Math.max(planStartPage, Math.min(planEndPage, targetStartPage || planStartPage || 1));
-    setStartSelection({ page: startPage, verseIndex: 0 });
-    setEndSelection(null);
-    setCurrentPage(startPage);
-    onSelectionChange({
-      type: "verses",
-      startPage,
-      startVerse: 1,
-      endPage: startPage,
-      endVerse: 1,
-      versesCount: 0,
-      displayLabel: "",
+  // ✅ تصفية السور في لوحة القفز السريع (مع إصلاح normalizeDigits)
+  const filteredSurahs = useMemo(() => {
+    if (!surahSearch.trim()) return surahList;
+    const q = surahSearch.trim();
+    const qNorm = normalizeDigits(q);
+    const qAr = normalizeArabic(q);
+    return surahList.filter((s) => {
+      const idStr = String(s.id);
+      const idAr = toArabicNumbers(s.id);
+      return (
+        idStr.includes(qNorm) ||
+        idAr.includes(q) ||
+        normalizeArabic(s.name).includes(qAr)
+      );
     });
+  }, [surahSearch, surahList]);
+
+  const handlePageJumpSubmit = (e) => {
+    e.preventDefault();
+    const num = parseInt(normalizeDigits(pageInput).replace(/[^0-9]/g, ""), 10);
+    if (!isNaN(num) && num >= 1 && num <= 604) {
+      goToPage(num);
+      setPageInput("");
+      setShowJumpPanel(false);
+    }
   };
 
-  const handlePrevPage = () => { if (currentPage > (planStartPage || 1)) setCurrentPage(currentPage - 1); };
-  const handleNextPage = () => { if (currentPage < (planEndPage || 604)) setCurrentPage(currentPage + 1); };
-  const goToFirstPage = () => setCurrentPage(planStartPage || 1);
-  const goToLastPage = () => setCurrentPage(planEndPage || 604);
-
-  if (loading) return <div className="text-center py-8 text-muted-foreground">جاري تحميل المصحف...</div>;
-  if (error) return <div className="text-center py-8 text-destructive">فشل تحميل بيانات المصحف: {error}</div>;
-  if (!quranData) return <div className="text-center py-8 text-muted-foreground">لا توجد بيانات المصحف</div>;
-
-  const isVerseInRange = (verseIndex) => {
-    if (!startSelection || !endSelection) return false;
-    if (currentPage < startSelection.page || currentPage > endSelection.page) return false;
-    if (currentPage === startSelection.page && verseIndex < startSelection.verseIndex) return false;
-    if (currentPage === endSelection.page && verseIndex > endSelection.verseIndex) return false;
-    return true;
+  const handleJuzJump = (juzNum) => {
+    const boundaryPage = quranData?.juzBoundaries?.[juzNum]?.page;
+    if (boundaryPage) {
+      goToPage(boundaryPage);
+      setShowJumpPanel(false);
+    }
   };
 
-  const isStartVerse = (verseIndex) => startSelection && currentPage === startSelection.page && verseIndex === startSelection.verseIndex;
-  const isEndVerse = (verseIndex) => endSelection && currentPage === endSelection.page && verseIndex === endSelection.verseIndex;
+  const canExtendToPageEnd = useMemo(() => {
+    if (!startSelection || !dataReady) return false;
+    const { last } = getPageFirstAndLastAyah(currentPage);
+    if (!last) return false;
+    const lastIdx = getGlobalIndex(last.surah, last.ayah);
+    if (lastIdx < startGlobalIdx) return false;
+    if (endGlobalIdx !== null && endGlobalIdx === lastIdx) return false;
+    return currentPage > startSelection.page || !endSelection;
+  }, [startSelection, endSelection, dataReady, currentPage, startGlobalIdx, endGlobalIdx, getGlobalIndex]);
+
+  const activeHoverKey = hoveredAyah || pressedAyah;
 
   return (
-    <div className="space-y-3 p-0 border-0 bg-transparent sm:p-4 sm:bg-card sm:rounded-2xl sm:border sm:border-border/60 w-full max-w-full min-w-0 overflow-hidden">
-      {/* رأس التنقل بين صفحات المصحف */}
-      <div className="flex flex-col gap-2.5 border-b border-border/40 pb-3 min-w-0">
-        <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="text-base sm:text-lg font-bold text-foreground font-serif truncate leading-normal">
-            {surahName || "القرآن الكريم"}
-          </div>
-          <div className="text-[11px] text-muted-foreground shrink-0 flex items-center gap-1.5">
-            {pageData?.juzu ? <span>الجزء {toArabicNumbers(pageData.juzu)}</span> : null}
-            <span>·</span>
-            <span className="text-primary font-medium">
-              ص {toArabicNumbers(planStartPage)} - {toArabicNumbers(planEndPage)}
-            </span>
-          </div>
-        </div>
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-[60] bg-background/95 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
+        <DialogPrimitive.Content
+          dir="rtl"
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          className="fixed inset-0 z-[60] flex flex-col w-full h-[100dvh] bg-background text-foreground outline-none overflow-hidden"
+        >
+          <DialogPrimitive.Title className="sr-only">
+            المصحف التفاعلي لاختيار الآيات
+          </DialogPrimitive.Title>
+          <DialogPrimitive.Description className="sr-only">
+            تصفّح صفحات مصحف المدينة ذات الخمسة عشر سطراً وانقر لتحديد البداية والنهاية
+          </DialogPrimitive.Description>
 
-        <div className="flex items-center justify-between bg-muted/40 rounded-xl p-1.5 gap-1 w-full">
-          <div className="flex items-center gap-1">
-            <Button variant="outline" size="sm" onClick={goToFirstPage} className="h-8 w-8 p-0 rounded-lg" title="أول صفحة">
-              <ChevronsRight className="w-4 h-4" />
-            </Button>
-            <Button variant="outline" size="sm" onClick={handlePrevPage} disabled={currentPage <= (planStartPage || 1)} className="h-8 w-8 p-0 rounded-lg" title="الصفحة السابقة">
-              <ChevronRight className="w-4 h-4" />
-            </Button>
-          </div>
+          {/* ١. الشريط العلوي المدمج (مساحة كافية لاسم السورة كاملاً دون اقتصاص + الجزء + رقم الصفحة) */}
+          <header className="shrink-0 bg-card border-b border-border/60 px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handlePrevPage}
+                disabled={currentPage <= (planStartPage || 1)}
+                aria-label="الصفحة السابقة"
+                className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-foreground transition-colors duration-150 hover:border-primary hover:text-primary disabled:opacity-40"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleNextPage}
+                disabled={currentPage >= (planEndPage || 604)}
+                aria-label="الصفحة التالية"
+                className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-foreground transition-colors duration-150 hover:border-primary hover:text-primary disabled:opacity-40"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            </div>
 
-          <span className="text-sm font-bold text-foreground px-2 text-center whitespace-nowrap">
-            ص {toArabicNumbers(currentPage)}
-          </span>
-
-          <div className="flex items-center gap-1">
-            <Button variant="outline" size="sm" onClick={handleNextPage} disabled={currentPage >= (planEndPage || 604)} className="h-8 w-8 p-0 rounded-lg" title="الصفحة التالية">
-              <ChevronLeft className="w-4 h-4" />
-            </Button>
-            <Button variant="outline" size="sm" onClick={goToLastPage} className="h-8 w-8 p-0 rounded-lg" title="آخر صفحة">
-              <ChevronsLeft className="w-4 h-4" />
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      {/* مؤشر البداية والنهاية */}
-      <div className="flex flex-col gap-2 bg-primary/5 rounded-xl p-3 border border-primary/10 min-w-0">
-        <div className="grid grid-cols-2 gap-2 text-xs sm:text-sm">
-          <div className="bg-background/80 rounded-lg p-2 border border-border/50 flex flex-col items-center text-center gap-1 min-w-0">
-            <span className="text-[11px] font-medium text-muted-foreground">البداية</span>
-            {startSelection ? (
-              <span className="text-primary font-semibold bg-primary/10 px-2.5 py-0.5 rounded-md border border-primary/20 whitespace-nowrap">
-                ص {toArabicNumbers(startSelection.page)} آية {toArabicNumbers(startSelection.verseIndex + 1)}
-              </span>
-            ) : (
-              <span className="text-muted-foreground whitespace-nowrap">لم تُحدد</span>
-            )}
-          </div>
-
-          <div className="bg-background/80 rounded-lg p-2 border border-border/50 flex flex-col items-center text-center gap-1 min-w-0">
-            <span className="text-[11px] font-medium text-muted-foreground">النهاية</span>
-            {endSelection ? (
-              <span className="text-accent font-semibold bg-accent/10 px-2.5 py-0.5 rounded-md border border-accent/20 whitespace-nowrap">
-                ص {toArabicNumbers(endSelection.page)} آية {toArabicNumbers(endSelection.verseIndex + 1)}
-              </span>
-            ) : (
-              <span className="text-muted-foreground py-0.5 whitespace-nowrap">لم تُحدد</span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-primary/10">
-          {startSelection && endSelection ? (
-            <span className="text-xs text-primary font-bold bg-primary/10 px-2.5 py-1 rounded-lg border border-primary/20">
-              {endSelection.page === startSelection.page
-                ? `${toArabicNumbers(endSelection.verseIndex - startSelection.verseIndex + 1)} آيات`
-                : `${toArabicNumbers(calculateVersesBetween(startSelection.page, startSelection.verseIndex, endSelection.page, endSelection.verseIndex))} آيات`}
-            </span>
-          ) : (
-            <span className="text-[11px] text-muted-foreground">انقر على آية النهاية بالأسفل</span>
-          )}
-
-          <Button variant="ghost" size="sm" onClick={clearSelection} className="text-muted-foreground hover:text-destructive h-7 px-2 text-xs gap-1 ms-auto">
-            <X className="w-3 h-3" /> إعادة تعيين
-          </Button>
-        </div>
-      </div>
-
-      {/* صندوق عرض الآيات */}
-      <div className="bg-background border rounded-2xl p-3 sm:p-5 max-h-[38vh] overflow-y-auto overflow-x-hidden min-w-0">
-        <div className="flex flex-col gap-1.5 pe-1 min-w-0" dir="rtl">
-          {pageTexts.length > 0 ? (
-            pageTexts.map((item, index) => {
-              const inRange = isVerseInRange(index);
-              const isStart = isStartVerse(index);
-              const isEnd = isEndVerse(index);
-
-              let className = "w-full text-right px-2.5 py-1.5 rounded-lg transition-all cursor-pointer hover:bg-muted/50 focus:outline-none focus:ring-1 focus:ring-primary/30 font-serif text-base sm:text-lg leading-[2.1] text-foreground break-words";
-              if (isStart) className += " bg-primary/10 border-s-4 border-primary";
-              else if (isEnd) className += " bg-accent/10 border-s-4 border-accent";
-              else if (inRange) className += " bg-primary/5";
-
-              return (
-                <button key={index} type="button" onClick={() => handleVerseClick(index)} className={className}>
-                  <span>{item.text}</span>
-                  {/* ✅ توسيط علامة نهاية الآية رأسياً مع منتصف نص الآية وتكبيرها نسبياً لوضوح الرقم */}
-                  <span className="text-[1.15em] text-muted-foreground ms-1.5 font-serif inline-block leading-none align-baseline translate-y-[0.18em]">
-                    ۝{toArabicNumbers(item.verseNumber)}
+            {/* زر فتح لوحة القفز السريع (السورة / الجزء / رقم الصفحة) */}
+            <button
+              type="button"
+              onClick={() => setShowJumpPanel((prev) => !prev)}
+              className="flex-1 min-w-0 max-w-sm h-8 px-2.5 rounded-xl border border-input bg-background flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-foreground transition-colors duration-150 hover:border-primary"
+            >
+              <span className="truncate leading-normal">{headerSurahName}</span>
+              {pageInfo?.juzu ? (
+                <>
+                  <span className="text-muted-foreground/60 shrink-0">·</span>
+                  <span className="text-muted-foreground font-medium whitespace-nowrap shrink-0">
+                    ج{"\u00A0"}{toArabicNumbers(pageInfo.juzu)}
                   </span>
-                </button>
-              );
-            })
-          ) : (
-            <p className="text-muted-foreground text-center text-sm">لا توجد آيات في هذه الصفحة</p>
+                </>
+              ) : null}
+              <span className="text-muted-foreground/60 shrink-0">·</span>
+              <span className="text-primary font-bold whitespace-nowrap shrink-0">
+                ص{"\u00A0"}{toArabicNumbers(currentPage)}
+              </span>
+              <ChevronDown className={`w-3.5 h-3.5 text-muted-foreground shrink-0 transition-transform ${showJumpPanel ? "rotate-180" : ""}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenChange && onOpenChange(false)}
+              aria-label="إغلاق المصحف"
+              className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-muted-foreground transition-colors duration-150 hover:border-primary hover:text-foreground shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </header>
+
+          {/* لوحة القفز السريع (تنسدل أسفل الشريط العلوي عند الضغط على العنوان) */}
+          {showJumpPanel && (
+            <div className="shrink-0 bg-card border-b border-border/60 px-3 sm:px-4 py-3 shadow-md z-20">
+              <div className="max-w-md mx-auto space-y-3">
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-muted/60 border border-border/50">
+                  {[
+                    { id: "surah", label: "السور" },
+                    { id: "page", label: "رقم الصفحة" },
+                    { id: "juz", label: "الأجزاء" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setJumpTab(tab.id)}
+                      className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        jumpTab === tab.id
+                          ? "bg-primary text-primary-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {jumpTab === "surah" && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 h-9 px-3 rounded-xl border border-input bg-background transition-colors duration-150 hover:border-primary focus-within:border-primary">
+                      <Search className="w-4 h-4 text-muted-foreground shrink-0" />
+                      <input
+                        type="text"
+                        value={surahSearch}
+                        onChange={(e) => setSurahSearch(e.target.value)}
+                        placeholder="ابحث باسم السورة أو رقمها..."
+                        className="w-full bg-transparent outline-none text-sm text-foreground placeholder:text-muted-foreground"
+                        dir="rtl"
+                      />
+                    </div>
+                    <div className="max-h-48 overflow-y-auto grid grid-cols-2 gap-1.5 pe-1">
+                      {filteredSurahs.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            goToPage(s.startPage);
+                            setShowJumpPanel(false);
+                          }}
+                          className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl border border-border/50 bg-background text-xs font-medium text-foreground hover:border-primary hover:bg-primary/10 hover:text-primary transition-colors text-right"
+                        >
+                          <span className="truncate">{toArabicNumbers(s.id)}. {getCleanSurahName(s.id)}</span>
+                          <span className="text-[10px] text-muted-foreground shrink-0">ص{"\u00A0"}{toArabicNumbers(s.startPage)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {jumpTab === "page" && (
+                  <form onSubmit={handlePageJumpSubmit} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={pageInput}
+                      onChange={(e) => setPageInput(e.target.value)}
+                      placeholder={`أدخل رقم الصفحة (١ - ${toArabicNumbers(604)})`}
+                      className="flex-1 h-10 px-3 rounded-xl border border-input bg-background text-sm text-foreground text-center outline-none transition-colors duration-150 hover:border-primary focus-visible:border-primary"
+                      dir="rtl"
+                    />
+                    <Button type="submit" className="h-10 rounded-xl px-5 text-sm font-semibold">
+                      انتقال
+                    </Button>
+                  </form>
+                )}
+
+                {jumpTab === "juz" && (
+                  <div className="max-h-48 overflow-y-auto grid grid-cols-5 gap-1.5 pe-1">
+                    {Array.from({ length: 30 }, (_, i) => i + 1).map((j) => (
+                      <button
+                        key={j}
+                        type="button"
+                        onClick={() => handleJuzJump(j)}
+                        className={`py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                          pageInfo?.juzu === j
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-background text-foreground border-border/60 hover:border-primary hover:text-primary"
+                        }`}
+                      >
+                        ج{"\u00A0"}{toArabicNumbers(j)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           )}
-        </div>
-      </div>
-    </div>
+
+          {/* ٢. جسم صفحة المصحف (ارتفاع ثابت بالكامل بلا أي تمرير لأعلى أو أسفل + سحب أفقي للتقليب) */}
+          <div
+            className="flex-1 min-h-0 overflow-hidden flex items-center justify-center px-2 py-1.5 sm:px-4 sm:py-2.5 touch-pan-x"
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+          >
+            {loading ? (
+              <div className="flex flex-col items-center justify-center gap-3 m-auto">
+                <div className="w-8 h-8 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
+                <p className="text-sm text-muted-foreground">جاري تحميل صفحات المصحف...</p>
+              </div>
+            ) : error ? (
+              <div className="flex flex-col items-center justify-center gap-3 m-auto text-center px-4">
+                <p className="text-sm text-destructive font-semibold">{error}</p>
+                <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange && onOpenChange(false)}>
+                  إغلاق
+                </Button>
+              </div>
+            ) : (
+              <div className="w-full max-w-[470px] h-full max-h-full bg-card rounded-2xl border border-primary/25 ring-1 ring-primary/10 shadow-sm flex flex-col justify-between px-3 py-2 sm:px-5 sm:py-3 overflow-hidden select-none">
+                {/* محتوى السطور الـ ١٥ (مقاس أفقياً ورأسياً بدقة) */}
+                <div
+                  ref={pageLinesRef}
+                  dir="rtl"
+                  className={`mushaf-font flex-1 min-h-0 overflow-hidden flex flex-col w-full text-foreground ${
+                    isOpeningPage ? "justify-center gap-2 sm:gap-3" : "justify-between"
+                  }`}
+                >
+                  {pageLines.map((line, lineIdx) => {
+                    // ١) سطر عنوان السورة
+                    if (line.t === "h") {
+                      const sName = getCleanSurahName(line.s);
+                      return (
+                        <div
+                          key={`h-${lineIdx}`}
+                          className="w-full flex items-center justify-center my-0.5"
+                        >
+                          <div className="w-full max-w-[92%] py-0.5 px-3 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center gap-2.5">
+                            <span className="w-1.5 h-1.5 rotate-45 bg-primary/60 shrink-0" />
+                            <span className="font-heading font-bold text-[0.76em] text-foreground leading-snug">
+                              سورة {sName}
+                            </span>
+                            <span className="w-1.5 h-1.5 rotate-45 bg-primary/60 shrink-0" />
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    // ٢) سطر البسملة
+                    if (line.t === "b") {
+                      return (
+                        <div
+                          key={`b-${lineIdx}`}
+                          className="w-full text-center leading-[1.65] text-foreground/95 text-[0.95em]"
+                        >
+                          بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ
+                        </div>
+                      );
+                    }
+
+                    // ٣) سطر آيات (تظليل متصل للآية كاملة عبر السطور ووصل المسافات داخل النطاق المحدد)
+                    const isCentered = line.c === 1;
+                    const segments = Array.isArray(line.g) ? line.g : [];
+
+                    const segStates = segments.map((seg) => {
+                      const [surah, ayah] = seg;
+                      const key = `${surah}:${ayah}`;
+                      const gIdx = getGlobalIndex(surah, ayah);
+                      const isStartOnly =
+                        startGlobalIdx !== null &&
+                        endGlobalIdx === null &&
+                        gIdx === startGlobalIdx;
+                      const isInRange =
+                        startGlobalIdx !== null &&
+                        endGlobalIdx !== null &&
+                        gIdx >= startGlobalIdx &&
+                        gIdx <= endGlobalIdx;
+                      const isSelected = isStartOnly || isInRange;
+                      const isHovered = !isSelected && activeHoverKey === key;
+                      return { key, isStartOnly, isInRange, isSelected, isHovered };
+                    });
+
+                    return (
+                      <div
+                        key={`a-${lineIdx}`}
+                        data-mushaf-ayah-line="true"
+                        className={`w-full leading-[1.7] ${
+                          isCentered ? "text-center" : "mushaf-line-justify"
+                        }`}
+                      >
+                        {segments.map((seg, segIdx) => {
+                          const [surah, ayah, text] = seg;
+                          const st = segStates[segIdx];
+                          const prevSt = segIdx > 0 ? segStates[segIdx - 1] : null;
+                          const nextSt = segIdx < segments.length - 1 ? segStates[segIdx + 1] : null;
+
+                          // ✅ توحيد التظليل دون فواصل بيضاء بين الآيات المتتالية في نفس السطر
+                          let segClass =
+                            "mushaf-ayah-segment cursor-pointer py-[1px] transition-colors duration-100 ";
+
+                          if (st.isStartOnly) {
+                            segClass += "bg-primary/25 text-foreground rounded-[5px]";
+                          } else if (st.isInRange) {
+                            segClass += "bg-primary/20 text-foreground";
+                            if (!prevSt?.isInRange) segClass += " rounded-s-[5px]";
+                            if (!nextSt?.isInRange) segClass += " rounded-e-[5px]";
+                          } else if (st.isHovered) {
+                            segClass += "bg-primary/10 text-foreground rounded-[5px]";
+                          }
+
+                          const bridgeSelectedSpace = Boolean(st.isInRange && nextSt?.isInRange);
+
+                          return (
+                            <React.Fragment key={`${st.key}:${segIdx}`}>
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => handleAyahClick(surah, ayah)}
+                                onPointerEnter={(e) => {
+                                  if (e.pointerType === "mouse") setHoveredAyah(st.key);
+                                }}
+                                onPointerLeave={(e) => {
+                                  if (e.pointerType === "mouse") {
+                                    setHoveredAyah((prev) => (prev === st.key ? null : prev));
+                                  }
+                                }}
+                                onPointerDown={(e) => {
+                                  if (e.pointerType !== "mouse") setPressedAyah(st.key);
+                                }}
+                                onPointerUp={() => setPressedAyah(null)}
+                                onPointerCancel={() => setPressedAyah(null)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    handleAyahClick(surah, ayah);
+                                  }
+                                }}
+                                className={segClass}
+                              >
+                                {text}
+                              </span>
+                              {segIdx < segments.length - 1 ? (
+                                bridgeSelectedSpace ? (
+                                  <span className="bg-primary/20 py-[1px]"> </span>
+                                ) : (
+                                  " "
+                                )
+                              ) : null}
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* ✅ رقم الصفحة داخل زخرفة متوازنة أسفل الورقة بخط Scheherazade New الواضح */}
+                <div className="shrink-0 pt-1.5 mt-1 flex items-center justify-center gap-3">
+                  <span className="h-px flex-1 max-w-[68px] bg-gradient-to-l from-primary/30 to-transparent" />
+                  <span className="font-serif inline-flex items-center justify-center px-3 py-0.5 rounded-full bg-primary/5 border border-primary/20 text-sm font-bold leading-none text-foreground/85">
+                    {toArabicNumbers(currentPage)}
+                  </span>
+                  <span className="h-px flex-1 max-w-[68px] bg-gradient-to-r from-primary/30 to-transparent" />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* ٣. الشريط السفلي الثابت (سطر واحد مضغوط للأزرار السريعة لا يغيّر ارتفاع المصحف أبداً) */}
+          <footer className="shrink-0 bg-card border-t border-border/60 px-2.5 sm:px-4 py-2">
+            <div className="max-w-[470px] mx-auto space-y-2">
+              {/* شريط الأدوات السريعة في سطر واحد ثابت */}
+              <div className="flex items-center justify-between gap-1.5 flex-nowrap">
+                <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
+                  <button
+                    type="button"
+                    onClick={handleSelectFullPage}
+                    disabled={!dataReady}
+                    className="h-7 px-2.5 rounded-xl bg-primary/10 border border-primary/25 text-primary text-[11px] sm:text-xs font-semibold flex items-center gap-1 hover:bg-primary/15 active:scale-95 transition-all disabled:opacity-40 whitespace-nowrap shrink-0"
+                  >
+                    <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>تحديد الصفحة</span>
+                  </button>
+
+                  {canExtendToPageEnd && (
+                    <button
+                      type="button"
+                      onClick={handleExtendToPageEnd}
+                      className="h-7 px-2.5 rounded-xl bg-accent/10 border border-accent/25 text-accent text-[11px] sm:text-xs font-semibold flex items-center gap-1 hover:bg-accent/15 active:scale-95 transition-all whitespace-nowrap shrink-0"
+                    >
+                      <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+                      <span>لنهاية الصفحة</span>
+                    </button>
+                  )}
+                </div>
+
+                {startSelection && (
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    className="h-7 px-2 rounded-xl text-[11px] sm:text-xs font-medium text-muted-foreground hover:text-destructive hover:bg-destructive/10 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>مسح</span>
+                  </button>
+                )}
+              </div>
+
+              {/* ملخص التحديد وزر التأكيد */}
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
+                  {startSelection && endSelection && versesCount > 0 ? (
+                    <div className="space-y-0.5">
+                      <p className="text-xs sm:text-sm font-bold text-foreground truncate leading-normal">
+                        {selectionLabel}
+                      </p>
+                      <p className="text-[11px] text-primary font-semibold">
+                        {formatQuranUnits(versesCount, Math.min(startSelection.page, endSelection.page))}
+                        {" · "}
+                        {formatArabicVersesCount(versesCount)}
+                      </p>
+                    </div>
+                  ) : startSelection ? (
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-bold text-primary truncate leading-normal">
+                        البداية: {selectionLabel}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground truncate">
+                        انقر على آية النهاية (أو نفس الآية لآية واحدة)
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <BookOpen className="w-3.5 h-3.5 text-primary shrink-0" />
+                      <span className="truncate">انقر على آية البداية أو اسحب للتقليب</span>
+                    </div>
+                  )}
+                </div>
+
+                <Button
+                  type="button"
+                  onClick={handleConfirm}
+                  disabled={!startSelection || !endSelection || versesCount <= 0}
+                  className="h-9 sm:h-10 px-4 sm:px-5 rounded-xl text-sm font-semibold shrink-0 gap-1.5"
+                >
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>تأكيد</span>
+                </Button>
+              </div>
+            </div>
+          </footer>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }

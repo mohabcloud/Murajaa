@@ -1,5 +1,14 @@
 /* ✅ تم نقل استيراد خطوط Noto Sans Arabic وTajawal وScheherazade New إلى src/main.jsx من الحزم المحلية لضمان العمل الكامل بدون إنترنت */
 
+/* ✅ تعريف خط مجمع الملك فهد (QPC Hafs) لعرض مصحف المدينة بـ ١٥ سطراً محلياً وأوفلاين */
+@font-face {
+    font-family: 'QPC Hafs';
+    src: url('/fonts/qpc-hafs.woff2') format('woff2');
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+
 /* === تعليمات Tailwind === */
 @tailwind base;
 @tailwind components;
@@ -182,6 +191,27 @@
     body {
         @apply bg-background text-foreground font-body transition-colors duration-300;
     }
+}
+
+/* ================================================================ */
+/*  ✅ أنماط واجهة مصحف المدينة الحقيقي (١٥ سطراً · QPC Hafs)       */
+/* ================================================================ */
+.mushaf-font {
+    font-family: 'QPC Hafs', 'Scheherazade New', 'Noto Naskh Arabic', serif;
+    font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+    -webkit-font-smoothing: antialiased;
+}
+
+.mushaf-line-justify {
+    text-align: justify;
+    text-align-last: justify;
+    text-justify: inter-word;
+}
+
+.mushaf-ayah-segment {
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    -webkit-tap-highlight-color: transparent;
 }
 
 /* ================================================================ */

@@ -1,5 +1,5 @@
 // src/pages/Home.jsx
-import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { loadAllPlans, saveAllPlans, savePlan, deletePlan, loadActivePlan, setActivePlanId, mergeImportedPlans } from "@/lib/planStorage";
 import { initQuranData, getQuranData } from "@/lib/quranData";
 import { syncPlanSchedule, toArabicNumbers, getLocalToday } from "@/lib/quranPlanEngine";
@@ -9,7 +9,15 @@ import { BookOpen, BookmarkCheck, Moon, Sun, AlertCircle, Download, Upload, Refr
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { initGoogleDrive, signInToDrive, signOutFromDrive, syncFromDrive, uploadToDrive, checkSignedIn } from "@/lib/googleDrive";
+import {
+  subscribeToAuthState,
+  signInWithGoogle,
+  signOutFromCloud,
+  syncWithCloud,
+  uploadToCloud,
+  checkSignedIn,
+  subscribeToCloudChanges,
+} from "@/lib/firebaseSync";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
@@ -34,10 +42,10 @@ const showCustomToast = (type, title, description, extraOpts = {}) => {
     ...extraOpts,
   };
 
-  if (type === 'success') toast.success(content, opts);
-  else if (type === 'error') toast.error(content, opts);
-  else if (type === 'info') toast.info(content, opts);
-  else if (type === 'warning') toast.warning(content, opts);
+  if (type === "success") toast.success(content, opts);
+  else if (type === "error") toast.error(content, opts);
+  else if (type === "info") toast.info(content, opts);
+  else if (type === "warning") toast.warning(content, opts);
   else toast(content, opts);
 };
 
@@ -90,9 +98,12 @@ export default function Home() {
   const [showCreateForm, setShowCreateForm] = useState(initialBoot.showCreate);
   const [editingPlan, setEditingPlan] = useState(null);
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
-  const [driveConnected, setDriveConnected] = useState(false);
-  const [driveLoading, setDriveLoading] = useState(false);
+
+  // ✅ حالة المزامنة السحابية الدائمة عبر Firebase
+  const [cloudUser, setCloudUser] = useState(null);
+  const [cloudLoading, setCloudLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+
   const [draftPlanType, setDraftPlanType] = useState("review");
   // ✅ متابعة حالة الاتصال بالإنترنت وإتاحة تثبيت التطبيق (PWA)
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== "undefined" ? navigator.onLine : true));
@@ -102,8 +113,11 @@ export default function Home() {
     return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   });
 
-  const driveTimeoutRef = useRef(null);
+  const cloudTimeoutRef = useRef(null);
   const mobileImportInputRef = useRef(null);
+  const isManualConnectRef = useRef(false);
+
+  const cloudConnected = Boolean(cloudUser);
 
   const scrollToPageTop = () => {
     requestAnimationFrame(() => {
@@ -143,14 +157,14 @@ export default function Home() {
     const handleAppInstalled = () => {
       setInstallPrompt(null);
       setIsStandalone(true);
-      showCustomToast('success', 'تم تثبيت التطبيق بنجاح', 'يمكنك الآن فتح مُراجِع من الشاشة الرئيسية والعمل بدون إنترنت.');
+      showCustomToast("success", "تم تثبيت التطبيق بنجاح", "يمكنك الآن فتح مُراجِع من الشاشة الرئيسية والعمل بدون إنترنت.");
     };
 
-    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
-    window.addEventListener('appinstalled', handleAppInstalled);
+    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+    window.addEventListener("appinstalled", handleAppInstalled);
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
-      window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+      window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, []);
 
@@ -159,15 +173,15 @@ export default function Home() {
     try {
       installPrompt.prompt();
       const { outcome } = await installPrompt.userChoice;
-      if (outcome === 'accepted') {
+      if (outcome === "accepted") {
         setInstallPrompt(null);
       }
     } catch (err) {
-      console.warn('⚠️ Install prompt failed:', err);
+      console.warn("⚠️ Install prompt failed:", err);
     }
   };
 
-  const reloadPlans = () => {
+  const reloadPlans = useCallback(() => {
     try {
       const plans = normalizeAndSyncPlans(loadAllPlans());
       setAllPlans(plans);
@@ -175,82 +189,59 @@ export default function Home() {
       setActivePlan(active);
       setShowCreateForm(plans.length === 0);
     } catch (err) {
-      console.error('❌ Error reloading plans:', err);
+      console.error("❌ Error reloading plans:", err);
     }
-  };
-
-  const handleManualSync = async () => {
-    if (!isOnline) {
-      showCustomToast('info', 'أنت في وضع عدم الاتصال', 'بياناتك محفوظة على جهازك، وستتمكن من المزامنة فور عودة الإنترنت.');
-      return;
-    }
-    if (!driveConnected || !checkSignedIn()) {
-      setDriveConnected(false);
-      showCustomToast('warning', 'غير متصل بـ Drive', 'يرجى ربط حساب Google أولاً.');
-      return;
-    }
-    setSyncing(true);
-    try {
-      const plans = await syncFromDrive();
-      if (plans) {
-        reloadPlans();
-        showCustomToast('success', 'تمت المزامنة', `تم دمج ومزامنة ${toArabicNumbers(plans.length)} خطة بنجاح.`);
-      } else {
-        await uploadToDrive();
-        showCustomToast('success', 'تمت المزامنة', 'تم رفع بياناتك المحلية إلى السحابة.');
-      }
-    } catch (error) {
-      setDriveConnected(checkSignedIn());
-      showCustomToast('error', 'فشلت المزامنة', error.message || 'حدث خطأ');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  // ✅ تهيئة Google Drive عند بدء التشغيل (فقط عند توفر الإنترنت)
-  useEffect(() => {
-    const initDrive = async () => {
-      if (!navigator.onLine) return;
-      try {
-        await initGoogleDrive();
-        const signedIn = checkSignedIn();
-        setDriveConnected(signedIn);
-        if (signedIn) {
-          try {
-            await syncFromDrive();
-            reloadPlans();
-          } catch (syncError) {
-            setDriveConnected(checkSignedIn());
-            if (!syncError?.isAuthExpired) {
-              console.warn('⚠️ Auto-sync failed:', syncError);
-            }
-            reloadPlans();
-          }
-        }
-      } catch (error) {
-        console.warn('⚠️ Drive init failed:', error);
-      }
-    };
-    initDrive();
   }, []);
 
-  // ✅ مراقبة عودة وانقطاع الإنترنت والمزامنة التلقائية الصامتة عند عودة الاتصال
+  // ✅ الاستماع الدائم لحالة الحساب في Firebase + المزامنة اللحظية الصامتة مع الأجهزة الأخرى
+  useEffect(() => {
+    let unsubscribeSnapshot = null;
+
+    const unsubscribeAuth = subscribeToAuthState(async (user) => {
+      setCloudUser(user || null);
+
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+
+      if (!user) return;
+
+      // مزامنة أولية تلقائية عند فتح التطبيق بحساب متصل (إلا إذا كان الربط اليدوي يديرها حالياً)
+      if (navigator.onLine && !isManualConnectRef.current) {
+        try {
+          await syncWithCloud();
+          reloadPlans();
+        } catch (syncError) {
+          console.warn("⚠️ Auto-sync failed:", syncError);
+        }
+      }
+
+      // اشتراك لحظي لاستقبال التعديلات الفورية من الأجهزة الأخرى
+      unsubscribeSnapshot = subscribeToCloudChanges(() => {
+        reloadPlans();
+      });
+    });
+
+    return () => {
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+      unsubscribeAuth();
+    };
+  }, [reloadPlans]);
+
+  // ✅ مراقبة عودة وانقطاع الإنترنت والمزامنة التلقائية الصامتة فور عودة الاتصال
   useEffect(() => {
     const handleOnline = async () => {
       setIsOnline(true);
+      if (!checkSignedIn()) return;
       try {
-        await initGoogleDrive();
-        const signedIn = checkSignedIn();
-        setDriveConnected(signedIn);
-        if (signedIn) {
-          const plans = await syncFromDrive();
-          if (plans) {
-            reloadPlans();
-            showCustomToast('success', 'عاد الاتصال وتمت المزامنة', 'تم تحديث خططك مع Google Drive تلقائياً.');
-          }
+        const plans = await syncWithCloud();
+        if (plans) {
+          reloadPlans();
+          showCustomToast("success", "عاد الاتصال وتمت المزامنة", "تم تحديث خططك مع السحابة تلقائياً.");
         }
       } catch (err) {
-        setDriveConnected(checkSignedIn());
+        console.warn("⚠️ Reconnect sync failed:", err);
       }
     };
 
@@ -258,65 +249,88 @@ export default function Home() {
       setIsOnline(false);
     };
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
     };
-  }, []);
+  }, [reloadPlans]);
 
-  const handleConnectDrive = async () => {
+  const handleManualSync = async () => {
     if (!isOnline) {
-      showCustomToast('info', 'أنت في وضع عدم الاتصال', 'يمكنك المتابعة بالعمل محلياً وربط Google Drive عند عودة الإنترنت.');
+      showCustomToast("info", "أنت في وضع عدم الاتصال", "بياناتك محفوظة على جهازك، وستتم المزامنة تلقائياً فور عودة الإنترنت.");
       return;
     }
-
-    setDriveLoading(true);
-    driveTimeoutRef.current = setTimeout(() => {
-      setDriveLoading(false);
-    }, 15000);
-
+    if (!cloudConnected || !checkSignedIn()) {
+      showCustomToast("warning", "غير متصل بالسحابة", "يرجى ربط حساب Google أولاً.");
+      return;
+    }
+    setSyncing(true);
     try {
-      await signInToDrive();
-      setDriveConnected(true);
-      try {
-        const plans = await syncFromDrive();
-        if (plans) {
-          reloadPlans();
-          showCustomToast(
-            'success',
-            'تم الربط والدمج بنجاح',
-            `تم دمج خططك المحفوظة مع السحابة (الإجمالي: ${toArabicNumbers(plans.length)} خطة).`
-          );
-        } else {
-          await uploadToDrive();
-          reloadPlans();
-          showCustomToast('success', 'تم الربط', 'تم رفع بياناتك المحلية إلى السحابة.');
-        }
-      } catch (syncError) {
-        setDriveConnected(checkSignedIn());
-        console.error('⚠️ Sync error:', syncError);
+      const plans = await syncWithCloud();
+      if (plans) {
         reloadPlans();
-        showCustomToast('warning', 'تم الربط لكن فشلت المزامنة', 'يمكنك المحاولة يدوياً باستخدام زر المزامنة.');
+        showCustomToast("success", "تمت المزامنة", `تم دمج ومزامنة ${toArabicNumbers(plans.length)} خطة بنجاح.`);
+      } else {
+        await uploadToCloud();
+        showCustomToast("success", "تمت المزامنة", "تم رفع بياناتك المحلية إلى السحابة.");
       }
     } catch (error) {
-      const errorMsg = error?.message || error?.error || '';
-      const isCancellation = errorMsg.includes('popup_closed') || errorMsg.includes('access_denied') || errorMsg.includes('cancelled') || errorMsg.includes('User cancelled') || errorMsg.includes('user closed');
-      if (!isCancellation) {
-        showCustomToast('error', 'فشل ربط Google Drive', errorMsg || 'حدث خطأ غير متوقع');
-      }
+      showCustomToast("error", "فشلت المزامنة", error.message || "حدث خطأ غير متوقع");
     } finally {
-      clearTimeout(driveTimeoutRef.current);
-      driveTimeoutRef.current = null;
-      setDriveLoading(false);
+      setSyncing(false);
     }
   };
 
-  const handleDisconnectDrive = async () => {
-    try { await signOutFromDrive(); } catch (e) { console.warn('Sign out failed:', e); }
-    setDriveConnected(false);
-    showCustomToast('info', 'تم فصل Google Drive', 'ستستمر البيانات محلياً');
+  const handleConnectCloud = async () => {
+    if (!isOnline) {
+      showCustomToast("info", "أنت في وضع عدم الاتصال", "يمكنك المتابعة بالعمل محلياً وربط حسابك عند عودة الإنترنت.");
+      return;
+    }
+
+    setCloudLoading(true);
+    isManualConnectRef.current = true;
+    cloudTimeoutRef.current = setTimeout(() => {
+      setCloudLoading(false);
+    }, 20000);
+
+    try {
+      const user = await signInWithGoogle();
+      setCloudUser(user);
+      try {
+        const plans = await syncWithCloud();
+        reloadPlans();
+        showCustomToast(
+          "success",
+          "تم الربط والمزامنة بنجاح",
+          `المزامنة التلقائية الدائمة مفعّلة الآن (الإجمالي: ${toArabicNumbers((plans || []).length)} خطة).`
+        );
+      } catch (syncError) {
+        console.error("⚠️ Sync error:", syncError);
+        reloadPlans();
+        showCustomToast("warning", "تم الربط لكن تعذّرت المزامنة الأولى", "يمكنك المحاولة مجدداً من زر المزامنة.");
+      }
+    } catch (error) {
+      if (!error?.isCancelled) {
+        showCustomToast("error", "فشل ربط حساب Google", error?.message || "حدث خطأ غير متوقع");
+      }
+    } finally {
+      isManualConnectRef.current = false;
+      clearTimeout(cloudTimeoutRef.current);
+      cloudTimeoutRef.current = null;
+      setCloudLoading(false);
+    }
+  };
+
+  const handleDisconnectCloud = async () => {
+    try {
+      await signOutFromCloud();
+    } catch (e) {
+      console.warn("Sign out failed:", e);
+    }
+    setCloudUser(null);
+    showCustomToast("info", "تم فصل الحساب السحابي", "ستستمر بياناتك محفوظة محلياً على هذا الجهاز.");
   };
 
   useEffect(() => {
@@ -353,33 +367,33 @@ export default function Home() {
   const handlePlanCreated = (newPlan) => {
     if (!newPlan.schedule) newPlan.schedule = [];
     const saved = savePlan(newPlan);
-    setAllPlans(prev => [...prev, saved]);
+    setAllPlans((prev) => [...prev, saved]);
     setActivePlan(saved);
     setShowCreateForm(false);
     scrollToPageTop();
-    showCustomToast('success', 'تم إنشاء الخطة بنجاح', `الخطة "${saved.name}" جاهزة للبدء.`);
+    showCustomToast("success", "تم إنشاء الخطة بنجاح", `الخطة "${saved.name}" جاهزة للبدء.`);
   };
 
   const handlePlanUpdate = (updatedPlan, customToast = null) => {
     if (!updatedPlan.schedule) updatedPlan.schedule = [];
     const saved = savePlan(updatedPlan);
-    setAllPlans(prev => prev.map(p => p.id === saved.id ? saved : p));
+    setAllPlans((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
     setActivePlan(saved);
 
     if (customToast) {
       showCustomToast(
-        customToast.type || 'success',
-        customToast.title || 'تم تحديث الخطة',
+        customToast.type || "success",
+        customToast.title || "تم تحديث الخطة",
         customToast.description,
         customToast.action ? { action: customToast.action } : {}
       );
     } else {
-      showCustomToast('success', 'تم تحديث الخطة', `تم حفظ التغييرات في "${saved.name}".`);
+      showCustomToast("success", "تم تحديث الخطة", `تم حفظ التغييرات في "${saved.name}".`);
     }
   };
 
   const handleDeletePlan = (id) => {
-    const planToDelete = allPlans.find(p => p.id === id);
+    const planToDelete = allPlans.find((p) => p.id === id);
     deletePlan(id);
     const updated = loadAllPlans();
     setAllPlans(updated);
@@ -389,12 +403,12 @@ export default function Home() {
       setShowCreateForm(true);
       scrollToPageTop();
     }
-    showCustomToast('success', 'تم حذف الخطة', planToDelete ? `تم حذف "${planToDelete.name}" بنجاح.` : 'تم الحذف بنجاح.');
+    showCustomToast("success", "تم حذف الخطة", planToDelete ? `تم حذف "${planToDelete.name}" بنجاح.` : "تم الحذف بنجاح.");
   };
 
   const handleSwitchPlan = (id) => {
     setActivePlanId(id);
-    setActivePlan(allPlans.find(p => p.id === id) || null);
+    setActivePlan(allPlans.find((p) => p.id === id) || null);
   };
 
   const handleNewPlan = () => {
@@ -428,7 +442,7 @@ export default function Home() {
   const handleExport = () => {
     const plans = loadAllPlans();
     if (plans.length === 0) {
-      showCustomToast('info', 'لا توجد خطط', 'ليس لديك أي خطط لحفظها كنسخة احتياطية.');
+      showCustomToast("info", "لا توجد خطط", "ليس لديك أي خطط لحفظها كنسخة احتياطية.");
       return;
     }
     const dataStr = JSON.stringify(plans, null, 2);
@@ -441,7 +455,7 @@ export default function Home() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showCustomToast('success', 'تم التصدير بنجاح', `تم تصدير ${toArabicNumbers(plans.length)} خطة كملف JSON.`);
+    showCustomToast("success", "تم التصدير بنجاح", `تم تصدير ${toArabicNumbers(plans.length)} خطة كملف JSON.`);
   };
 
   const handleImport = (event) => {
@@ -451,16 +465,20 @@ export default function Home() {
     reader.onload = (e) => {
       try {
         const parsed = JSON.parse(e.target.result);
-        const importedPlans = Array.isArray(parsed) ? parsed : (parsed?.plans && Array.isArray(parsed.plans) ? parsed.plans : null);
+        const importedPlans = Array.isArray(parsed)
+          ? parsed
+          : parsed?.plans && Array.isArray(parsed.plans)
+            ? parsed.plans
+            : null;
 
         if (!importedPlans || importedPlans.length === 0) {
-          showCustomToast('error', 'ملف غير صالح', 'الملف لا يحتوي على خطط صالحة.');
+          showCustomToast("error", "ملف غير صالح", "الملف لا يحتوي على خطط صالحة.");
           return;
         }
 
-        const validPlans = importedPlans.filter((p) => p && typeof p === 'object' && p.name && p.startDate && p.endDate);
+        const validPlans = importedPlans.filter((p) => p && typeof p === "object" && p.name && p.startDate && p.endDate);
         if (validPlans.length === 0) {
-          showCustomToast('error', 'ملف غير صالح', 'لم يتم العثور على خطط مكتملة البيانات داخل الملف.');
+          showCustomToast("error", "ملف غير صالح", "لم يتم العثور على خطط مكتملة البيانات داخل الملف.");
           return;
         }
 
@@ -470,12 +488,12 @@ export default function Home() {
         setActivePlan(loadActivePlan());
         setShowCreateForm(reloadedPlans.length === 0);
         showCustomToast(
-          'success',
-          'تم الاستيراد والدمج بنجاح',
+          "success",
+          "تم الاستيراد والدمج بنجاح",
           `تم دمج ${toArabicNumbers(validPlans.length)} خطة مع خططك الحالية (الإجمالي: ${toArabicNumbers(reloadedPlans.length)} خطة).`
         );
       } catch (err) {
-        showCustomToast('error', 'خطأ في الاستيراد', 'الملف غير صالح أو تالف.');
+        showCustomToast("error", "خطأ في الاستيراد", "الملف غير صالح أو تالف.");
       }
     };
     reader.readAsText(file);
@@ -507,12 +525,17 @@ export default function Home() {
   }
 
   const tooltipColors = {
-    bg: isDark ? 'hsl(var(--popover))' : '#ffffff',
-    text: isDark ? 'hsl(var(--popover-foreground))' : '#1e293b',
-    border: isDark ? 'hsl(var(--border))' : '#e2e8f0',
+    bg: isDark ? "hsl(var(--popover))" : "#ffffff",
+    text: isDark ? "hsl(var(--popover-foreground))" : "#1e293b",
+    border: isDark ? "hsl(var(--border))" : "#e2e8f0",
   };
 
   const canInstallPwa = Boolean(installPrompt && !isStandalone);
+  const cloudStatusLabel = !isOnline
+    ? "لا يوجد اتصال بالإنترنت"
+    : cloudConnected
+      ? `متصل (${cloudUser?.email || "حساب Google"}) · اضغط للفصل`
+      : "ربط حساب Google للمزامنة الدائمة";
 
   return (
     <div className="min-h-screen bg-background" dir="rtl">
@@ -567,7 +590,7 @@ export default function Home() {
                         <span>تثبيت التطبيق</span>
                       </button>
                     </TooltipTrigger>
-                    <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: '6px', padding: '4px 10px', fontSize: '12px' }}>
+                    <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: "6px", padding: "4px 10px", fontSize: "12px" }}>
                       <p>حفظ مُراجِع كتطبيق يعمل بدون إنترنت</p>
                     </TooltipContent>
                   </Tooltip>
@@ -583,7 +606,7 @@ export default function Home() {
                       <Download className="w-4 h-4 text-foreground" />
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: '6px', padding: '4px 10px', fontSize: '12px' }}>
+                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: "6px", padding: "4px 10px", fontSize: "12px" }}>
                     <p>تصدير الخطط</p>
                   </TooltipContent>
                 </Tooltip>
@@ -597,7 +620,7 @@ export default function Home() {
                       <input type="file" accept=".json" onChange={handleImport} className="hidden" />
                     </label>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: '6px', padding: '4px 10px', fontSize: '12px' }}>
+                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: "6px", padding: "4px 10px", fontSize: "12px" }}>
                     <p>استيراد ودمج الخطط</p>
                   </TooltipContent>
                 </Tooltip>
@@ -608,16 +631,16 @@ export default function Home() {
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button type="button" onClick={handleManualSync} disabled={!isOnline || !driveConnected || syncing} className="h-9 w-9 p-0 rounded-xl flex items-center justify-center bg-transparent hover:bg-muted/40 active:scale-95 transition-all duration-200 disabled:opacity-50">
+                    <button type="button" onClick={handleManualSync} disabled={!isOnline || !cloudConnected || syncing} className="h-9 w-9 p-0 rounded-xl flex items-center justify-center bg-transparent hover:bg-muted/40 active:scale-95 transition-all duration-200 disabled:opacity-50">
                       {syncing ? (
                         <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
                       ) : (
-                        <RefreshCw className={`w-4 h-4 ${!isOnline || !driveConnected ? 'text-muted-foreground/50' : 'text-foreground'}`} />
+                        <RefreshCw className={`w-4 h-4 ${!isOnline || !cloudConnected ? "text-muted-foreground/50" : "text-foreground"}`} />
                       )}
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: '6px', padding: '4px 10px', fontSize: '12px' }}>
-                    <p>{!isOnline ? 'وضع بدون إنترنت · الحفظ محلياً' : !driveConnected ? 'غير متصل بـ Drive' : 'مزامنة مع Drive'}</p>
+                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: "6px", padding: "4px 10px", fontSize: "12px" }}>
+                    <p>{!isOnline ? "وضع بدون إنترنت · الحفظ محلياً" : !cloudConnected ? "غير متصل بالسحابة" : "مزامنة الآن"}</p>
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
@@ -625,18 +648,18 @@ export default function Home() {
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button type="button" onClick={driveConnected ? handleDisconnectDrive : handleConnectDrive} disabled={driveLoading || (!isOnline && !driveConnected)} className="h-9 w-9 p-0 rounded-xl flex items-center justify-center bg-transparent hover:bg-muted/40 active:scale-95 transition-all duration-200 disabled:opacity-50">
-                      {driveLoading ? (
+                    <button type="button" onClick={cloudConnected ? handleDisconnectCloud : handleConnectCloud} disabled={cloudLoading || (!isOnline && !cloudConnected)} className="h-9 w-9 p-0 rounded-xl flex items-center justify-center bg-transparent hover:bg-muted/40 active:scale-95 transition-all duration-200 disabled:opacity-50">
+                      {cloudLoading ? (
                         <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-                      ) : driveConnected ? (
+                      ) : cloudConnected ? (
                         <Cloud className="w-4 h-4 text-primary" />
                       ) : (
                         <CloudOff className="w-4 h-4 text-muted-foreground" />
                       )}
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: '6px', padding: '4px 10px', fontSize: '12px' }}>
-                    <p>{!isOnline ? 'لا يوجد اتصال بالإنترنت' : driveConnected ? 'فصل Google Drive' : 'ربط Google Drive'}</p>
+                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: "6px", padding: "4px 10px", fontSize: "12px" }}>
+                    <p>{cloudStatusLabel}</p>
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
@@ -657,14 +680,14 @@ export default function Home() {
 
               <button
                 type="button"
-                onClick={driveConnected ? handleDisconnectDrive : handleConnectDrive}
-                disabled={driveLoading}
-                aria-label={driveConnected ? 'فصل Google Drive' : 'ربط Google Drive'}
+                onClick={cloudConnected ? handleDisconnectCloud : handleConnectCloud}
+                disabled={cloudLoading}
+                aria-label={cloudConnected ? "فصل الحساب السحابي" : "ربط حساب Google للمزامنة"}
                 className="h-9 w-9 rounded-xl flex items-center justify-center bg-card border border-border/50 active:scale-95 transition-all duration-200 disabled:opacity-50 focus:outline-none"
               >
-                {driveLoading || syncing ? (
+                {cloudLoading || syncing ? (
                   <div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-                ) : driveConnected ? (
+                ) : cloudConnected ? (
                   <Cloud className="w-4 h-4 text-primary" />
                 ) : (
                   <CloudOff className="w-4 h-4 text-muted-foreground" />
@@ -674,7 +697,7 @@ export default function Home() {
               <button
                 type="button"
                 onClick={toggleDarkMode}
-                aria-label={isDark ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع المظلم'}
+                aria-label={isDark ? "تفعيل الوضع الفاتح" : "تفعيل الوضع المظلم"}
                 className="h-9 w-9 rounded-xl flex items-center justify-center bg-card border border-border/50 active:scale-95 transition-all duration-200 focus:outline-none"
               >
                 {isDark ? <Sun className="w-4 h-4 text-foreground" /> : <Moon className="w-4 h-4 text-foreground" />}
@@ -701,7 +724,7 @@ export default function Home() {
                 <DropdownMenuContent
                   align="end"
                   onCloseAutoFocus={(e) => e.preventDefault()}
-                  className="w-52 p-1.5 rounded-2xl"
+                  className="w-56 p-1.5 rounded-2xl"
                 >
                   {canInstallPwa && (
                     <>
@@ -715,13 +738,21 @@ export default function Home() {
                       <DropdownMenuSeparator />
                     </>
                   )}
+                  {cloudConnected && cloudUser?.email && (
+                    <>
+                      <div className="px-3 py-1.5 text-[11px] text-muted-foreground truncate">
+                        متصل: {cloudUser.email}
+                      </div>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
                   <DropdownMenuItem
                     onClick={handleManualSync}
-                    disabled={!isOnline || !driveConnected || syncing}
+                    disabled={!isOnline || !cloudConnected || syncing}
                     className="rounded-xl px-3 py-2.5 text-sm cursor-pointer flex items-center gap-2.5 focus:bg-primary/15 focus:text-foreground"
                   >
-                    <RefreshCw className={`w-4 h-4 text-primary ${syncing ? 'animate-spin' : ''}`} />
-                    <span>مزامنة الآن مع Drive</span>
+                    <RefreshCw className={`w-4 h-4 text-primary ${syncing ? "animate-spin" : ""}`} />
+                    <span>مزامنة الآن</span>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
@@ -751,8 +782,8 @@ export default function Home() {
                       {isDark ? <Sun className="w-4 h-4 text-foreground" /> : <Moon className="w-4 h-4 text-foreground" />}
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: '6px', padding: '4px 10px', fontSize: '12px' }}>
-                    <p>{isDark ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع المظلم'}</p>
+                  <TooltipContent side="bottom" className="text-xs border" style={{ backgroundColor: tooltipColors.bg, color: tooltipColors.text, borderColor: tooltipColors.border, borderRadius: "6px", padding: "4px 10px", fontSize: "12px" }}>
+                    <p>{isDark ? "تفعيل الوضع الفاتح" : "تفعيل الوضع المظلم"}</p>
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>

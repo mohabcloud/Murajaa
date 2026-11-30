@@ -8,10 +8,14 @@ const PWA_SPLASH_BG = '#3F6846';
 
 export default defineConfig({
   base: '/',
-  // ✅ يتيح فتح التطبيق من الهاتف على نفس الشبكة بمجرد كتابة npm run dev
+  // ✅ يتيح فتح التطبيق محلياً ومن الهاتف على نفس الشبكة في وضعي التطوير والمعاينة
   server: {
     host: true,
     port: 5173,
+  },
+  preview: {
+    host: true,
+    port: 4173,
   },
   resolve: {
     alias: {
@@ -62,6 +66,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // ✅ تجاوز تعارض terser مع Node 24 / Termux أثناء توليد sw.js مع كتم سجلات التطوير
+        mode: 'development',
+        disableDevLogs: true,
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
@@ -69,6 +76,8 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,woff,json}'],
         navigateFallback: '/index.html',
+        // ✅ منع اعتراض أي مسارات مصادقة خاصة بـ Firebase
+        navigateFallbackDenylist: [/^\/__\//],
       },
       devOptions: {
         enabled: false,

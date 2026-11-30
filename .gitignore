@@ -31,3 +31,6 @@ node_modules
 .vite
 # Local Netlify folder
 .netlify
+dist
+dev-dist
+oauth_client.json

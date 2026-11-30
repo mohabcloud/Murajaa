@@ -45,6 +45,9 @@ const AYAH_MARKER_SPLIT_RE = /(\u06DD?[\u0660-\u0669\u06F0-\u06F9]+\u06DD?|\u06D
 // ✅ الصفحات القياسية المرجعية (بعد الصفحة الثانية مباشرةً) لتوحيد حجم الخط في كامل المصحف
 const REFERENCE_MUSHAF_PAGES = [3, 4, 5];
 
+// ✅ درجات تقليص مسافات الكلمات فقط (دون المساس بوصلات الحروف) للأسطر الكثيفة
+const DENSE_LINE_WORD_SPACINGS = ["-0.04em", "-0.08em", "-0.12em"];
+
 function renderFormattedAyahText(text) {
   if (!text) return null;
   const parts = String(text).split(AYAH_MARKER_SPLIT_RE);
@@ -99,7 +102,7 @@ function measureReferencePageFitSize(probeEl, lines, availH, minSize, maxSize) {
 
   const fitsProbe = (candidateSize) => {
     probeEl.style.fontSize = `${candidateSize}px`;
-    const maxSingleLineH = candidateSize * 2.4;
+    const maxSingleLineH = candidateSize * 2.25;
     let totalH = 0;
     for (const el of lineEls) {
       const h = el.getBoundingClientRect().height;
@@ -107,7 +110,7 @@ function measureReferencePageFitSize(probeEl, lines, availH, minSize, maxSize) {
       totalH += h;
     }
     const projected15LinesH = (totalH / lineEls.length) * 15;
-    return projected15LinesH <= availH - 2;
+    return projected15LinesH <= availH - 4;
   };
 
   if (fitsProbe(maxSize)) {
@@ -198,19 +201,77 @@ export default function QuranInteractivePicker({
   const [hintAyahKey, setHintAyahKey] = useState(null);
   const hintTimerRef = useRef(null);
 
-  // ✅ لوحة القفز السريع (صفحة / سورة / جزء)
+  // ✅ لوحة القفز السريع (طبقة عائمة فوق المصحف لا تُغيّر ارتفاعه ولا تضغط خطّه أبداً)
   const [showJumpPanel, setShowJumpPanel] = useState(false);
+  const showJumpPanelRef = useRef(false);
+  const ignoreAyahClicksUntilRef = useRef(0);
   const [jumpTab, setJumpTab] = useState("surah"); // 'surah' | 'page' | 'juz'
   const [surahSearch, setSurahSearch] = useState("");
   const [pageInput, setPageInput] = useState("");
 
-  // ✅ قياس العرض والارتفاع معاً وتخزين حجم الخط المرجعي الموحّد لحجم الشاشة الحالي
+  // ✅ قياس العرض والارتفاع عبر Callback Ref لضمان ربط ResizeObserver لحظة تركيب Radix Dialog Portal دائماً
   const pageLinesRef = useRef(null);
+  const resizeObserverRef = useRef(null);
   const standardFontCacheRef = useRef({ key: "", size: 0 });
   const [linesBoxSize, setLinesBoxSize] = useState({ width: 0, height: 0 });
+  const [mountSeq, setMountSeq] = useState(0);
 
   // ✅ تتبع السحب باللمس لتقليب الصفحات مثل المصحف الورقي
   const touchStartRef = useRef(null);
+
+  useEffect(() => {
+    showJumpPanelRef.current = showJumpPanel;
+  }, [showJumpPanel]);
+
+  const setPageLinesNode = useCallback((node) => {
+    if (resizeObserverRef.current) {
+      resizeObserverRef.current.disconnect();
+      resizeObserverRef.current = null;
+    }
+
+    pageLinesRef.current = node;
+    if (!node) return;
+
+    const updateSize = () => {
+      if (showJumpPanelRef.current) return;
+      const width = node.clientWidth;
+      const height = node.clientHeight;
+      if (width > 0 && height > 0) {
+        setLinesBoxSize((prev) =>
+          Math.abs(prev.width - width) < 1 && Math.abs(prev.height - height) < 1
+            ? prev
+            : { width, height }
+        );
+      }
+    };
+
+    updateSize();
+    requestAnimationFrame(updateSize);
+    setMountSeq((seq) => seq + 1);
+
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(node);
+    resizeObserverRef.current = observer;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (resizeObserverRef.current) {
+        resizeObserverRef.current.disconnect();
+        resizeObserverRef.current = null;
+      }
+    };
+  }, []);
+
+  const closeJumpPanel = useCallback((guardClicks = true) => {
+    if (guardClicks) {
+      // ✅ منع أي نقرة عابرة على آيات المصحف لحظة إغلاق قائمة القفز السريع على الهواتف
+      ignoreAyahClicksUntilRef.current = Date.now() + 320;
+    }
+    setShowJumpPanel(false);
+    setSurahSearch("");
+    setPageInput("");
+  }, []);
 
   const clearHint = useCallback(() => {
     if (hintTimerRef.current) {
@@ -288,8 +349,7 @@ export default function QuranInteractivePicker({
     if (!open || !dataReady) return;
 
     clearHint();
-    setShowJumpPanel(false);
-    setSurahSearch("");
+    closeJumpPanel(false);
 
     if (initialSelection?.start && initialSelection?.end) {
       setStartSelection(initialSelection.start);
@@ -327,31 +387,7 @@ export default function QuranInteractivePicker({
         hintTimerRef.current = null;
       }, 1800);
     }
-  }, [open, dataReady, initialSelection, presetRange, targetStartPage, startVerseOffset, planStartPage, planEndPage, clearHint]);
-
-  // ✅ مراقبة عرض وارتفاع صندوق السطور الفعلي لتكييف حجم الخط بدقة
-  useEffect(() => {
-    if (!open || !dataReady) return;
-    const node = pageLinesRef.current;
-    if (!node) return;
-
-    const updateSize = () => {
-      const width = node.clientWidth;
-      const height = node.clientHeight;
-      if (width > 0 && height > 0) {
-        setLinesBoxSize((prev) =>
-          Math.abs(prev.width - width) < 1 && Math.abs(prev.height - height) < 1
-            ? prev
-            : { width, height }
-        );
-      }
-    };
-
-    updateSize();
-    const observer = new ResizeObserver(updateSize);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [open, dataReady, showJumpPanel]);
+  }, [open, dataReady, initialSelection, presetRange, targetStartPage, startVerseOffset, planStartPage, planEndPage, clearHint, closeJumpPanel]);
 
   const pageLines = useMemo(
     () => (dataReady ? getPageLines(currentPage) : []),
@@ -362,30 +398,35 @@ export default function QuranInteractivePicker({
   const headerSurahName = pageInfo?.startChapter ? getCleanSurahName(pageInfo.startChapter) : "القرآن الكريم";
   const isOpeningPage = currentPage === 1 || currentPage === 2;
 
-  // ✅ توحيد حجم الخط عبر الفاتحة وبداية البقرة والسور القصيرة والصفحات العادية بالاعتماد على قياس الصفحات القياسية (٣-٥)
+  // ✅ توحيد تام لحجم الخط وحجم لافتات السور عبر جميع الـ ٦٠٤ صفحات، مع معالجة موضعية للأسطر الكثيفة لمنع التفافها أبداً
   useLayoutEffect(() => {
     const container = pageLinesRef.current;
-    if (!container || !linesBoxSize.width || !linesBoxSize.height || pageLines.length === 0) return;
+    if (!container || pageLines.length === 0) return;
 
-    const fitLines = (forceRecalcRef = false) => {
-      const availW = Math.max(220, container.clientWidth);
-      const availH = Math.max(220, container.clientHeight);
+    const availW = container.clientWidth || linesBoxSize.width;
+    const availH = container.clientHeight || linesBoxSize.height;
+    if (!availW || !availH) return;
+
+    const applyUniformMushafLayout = (forceRecalcRef = false) => {
+      const boxW = Math.max(220, container.clientWidth || availW);
+      const boxH = Math.max(220, container.clientHeight || availH);
       const minSize = 11.5;
 
+      // ✅ سقف آمن يضمن احتواء ١٥ سطراً رأسياً دائماً على جميع الصفحات دون تصغير أي صفحة منفردة
       const rawMaxSize = Math.max(
         minSize,
-        Math.min(28, availW / 12, (availH / 15) / 1.56)
+        Math.min(28, boxW / 12, (boxH - 4) / (15 * 1.6))
       );
 
       const fontReadyFlag = document.fonts?.check?.('16px "QPC Hafs"') ? "1" : "0";
-      const cacheKey = `${Math.round(availW)}x${Math.round(availH)}x${fontReadyFlag}`;
+      const cacheKey = `${Math.round(boxW)}x${Math.round(boxH)}x${fontReadyFlag}`;
 
       let standardSize = standardFontCacheRef.current.size;
       if (forceRecalcRef || standardFontCacheRef.current.key !== cacheKey || !standardSize) {
         const probe = document.createElement("div");
         probe.dir = "rtl";
-        probe.className = "mushaf-font flex flex-col px-0.5";
-        probe.style.cssText = `position:fixed;top:-9999px;left:-9999px;width:${availW}px;box-sizing:border-box;visibility:hidden;pointer-events:none;z-index:-1;`;
+        probe.className = "mushaf-font flex flex-col";
+        probe.style.cssText = `position:fixed;top:-9999px;left:-9999px;width:${boxW}px;box-sizing:border-box;visibility:hidden;pointer-events:none;z-index:-1;`;
         document.body.appendChild(probe);
 
         try {
@@ -394,7 +435,7 @@ export default function QuranInteractivePicker({
             const refLines = getPageLines(refPage);
             if (refLines && refLines.length > 0) {
               measured.push(
-                measureReferencePageFitSize(probe, refLines, availH, minSize, rawMaxSize)
+                measureReferencePageFitSize(probe, refLines, boxH, minSize, rawMaxSize)
               );
             }
           }
@@ -411,61 +452,66 @@ export default function QuranInteractivePicker({
         standardFontCacheRef.current = { key: cacheKey, size: standardSize };
       }
 
-      // ✅ اعتماد الحجم القياسي الموحّد كحد أقصى وهدف أول لجميع الصفحات (الفاتحة، البقرة، السور القصيرة، والصفحات العادية)
-      const maxSize = Math.max(minSize, Math.min(rawMaxSize, standardSize));
+      // ✅ تثبيت نفس حجم الخط وحجم لافتة السورة بالبكسل على جميع صفحات المصحف بلا أي تفاوت
+      const unifiedSize = Math.max(minSize, Math.min(rawMaxSize, standardSize));
+      const fixedHeaderRowH = Math.round(unifiedSize * 1.54);
+      const fixedHeaderBoxH = Math.round(unifiedSize * 1.34);
+      const fixedHeaderFontSize = Math.max(12, Math.min(16, Math.round(unifiedSize * 0.74)));
+
+      container.style.fontSize = `${unifiedSize}px`;
+      container.style.setProperty("--mushaf-header-row-h", `${fixedHeaderRowH}px`);
+      container.style.setProperty("--mushaf-header-box-h", `${fixedHeaderBoxH}px`);
+      container.style.setProperty("--mushaf-header-font-size", `${fixedHeaderFontSize}px`);
+
+      // ✅ فحص كل سطر آيات على حدة: الأسطر العادية تبقى كما هي، والكثيفة تُضبط موضعياً دون التفاف ودون تصغير خط الصفحة
       const ayahLines = container.querySelectorAll('[data-mushaf-ayah-line="true"]');
-      const allLineNodes = Array.from(container.children);
-      const openingGapPx = isOpeningPage ? (window.innerWidth >= 640 ? 12 : 8) : 0;
+      const maxSingleLineH = unifiedSize * 2.25;
 
-      const fits = (candidateSize) => {
-        container.style.fontSize = `${candidateSize}px`;
+      for (const el of ayahLines) {
+        el.style.wordSpacing = "";
+        el.style.whiteSpace = "";
+        el.style.textAlignLast = "";
+        el.style.width = "";
+        el.style.transform = "";
+        el.style.transformOrigin = "";
 
-        // ✅ ١) منع التفاف أي سطر آيات لسطرين عبر الارتفاع الهندسي لصندوق السطر
-        const maxSingleLineH = candidateSize * 2.4;
-        for (const el of ayahLines) {
-          if (el.getBoundingClientRect().height > maxSingleLineH) {
-            return false;
+        if (el.getBoundingClientRect().height <= maxSingleLineH) {
+          continue;
+        }
+
+        // ١) محاولة تقليص المسافات بين الكلمات فقط (يحافظ ١٠٠٪ على أشكال الحروف ووصلاتها وحجم الخط)
+        let unwrapped = false;
+        for (const ws of DENSE_LINE_WORD_SPACINGS) {
+          el.style.wordSpacing = ws;
+          if (el.getBoundingClientRect().height <= maxSingleLineH) {
+            unwrapped = true;
+            break;
           }
         }
 
-        // ✅ ٢) التحقق من استيعاب مجموع ارتفاعات السطور كلها داخل ارتفاع الورقة
-        let totalHeight = 0;
-        for (const node of allLineNodes) {
-          totalHeight += node.getBoundingClientRect().height;
-        }
-        if (isOpeningPage && allLineNodes.length > 1) {
-          totalHeight += (allLineNodes.length - 1) * openingGapPx;
+        if (unwrapped) {
+          continue;
         }
 
-        return totalHeight <= availH - 2;
-      };
-
-      let best = minSize;
-      if (fits(maxSize)) {
-        best = maxSize;
-      } else {
-        let low = minSize;
-        let high = maxSize;
-        for (let i = 0; i < 10; i++) {
-          const mid = (low + high) / 2;
-          if (fits(mid)) {
-            best = mid;
-            low = mid;
-          } else {
-            high = mid;
-          }
+        // ٢) للأسطر الفائقة الكثافة جداً: تكثيف أفقي لطيف مع بقاء ارتفاع وحجم الحرف متطابقاً ١٠٠٪
+        el.style.whiteSpace = "nowrap";
+        el.style.textAlignLast = "right";
+        const naturalWidth = el.scrollWidth;
+        if (naturalWidth > boxW + 0.5) {
+          const scaleX = Math.max(0.74, (boxW - 0.5) / naturalWidth);
+          el.style.width = `${naturalWidth}px`;
+          el.style.transformOrigin = "100% 50%";
+          el.style.transform = `scaleX(${scaleX.toFixed(4)})`;
+        } else {
+          el.style.textAlignLast = "";
         }
       }
-
-      // ✅ تقريب آمن لأسفل بمضاعفات 0.25px لمنع أي التفاف ناتج عن كسور البكسل
-      const finalSize = Math.max(minSize, Math.floor(best * 4) / 4);
-      container.style.fontSize = `${finalSize}px`;
     };
 
-    fitLines(false);
+    applyUniformMushafLayout(false);
     let cancelled = false;
     const onFontsDone = () => {
-      if (!cancelled) fitLines(true);
+      if (!cancelled) applyUniformMushafLayout(true);
     };
     if (document.fonts?.ready) {
       document.fonts.ready.then(onFontsDone);
@@ -475,7 +521,7 @@ export default function QuranInteractivePicker({
       cancelled = true;
       document.fonts?.removeEventListener?.("loadingdone", onFontsDone);
     };
-  }, [currentPage, pageLines, linesBoxSize, isOpeningPage, open]);
+  }, [currentPage, pageLines, linesBoxSize, mountSeq, isOpeningPage, open]);
 
   // حسابات التحديد الحالي
   const startGlobalIdx = startSelection ? getGlobalIndex(startSelection.surah, startSelection.ayah) : null;
@@ -493,6 +539,9 @@ export default function QuranInteractivePicker({
 
   // النقر على أي كلمة/آية داخل الصفحة
   const handleAyahClick = (surah, ayah) => {
+    if (showJumpPanelRef.current || Date.now() < ignoreAyahClicksUntilRef.current) {
+      return;
+    }
     clearHint();
     setPressedAyah(null);
     const clicked = { surah, ayah, page: currentPage };
@@ -594,7 +643,7 @@ export default function QuranInteractivePicker({
 
   // ✅ السحب باللمس لتقليب الصفحات (يميناً = الصفحة التالية، يساراً = الصفحة السابقة كالمصحف الورقي)
   const handleTouchStart = (e) => {
-    if (e.touches.length !== 1) return;
+    if (showJumpPanelRef.current || e.touches.length !== 1) return;
     touchStartRef.current = {
       x: e.touches[0].clientX,
       y: e.touches[0].clientY,
@@ -648,8 +697,7 @@ export default function QuranInteractivePicker({
     const num = parseInt(normalizeDigits(pageInput).replace(/[^0-9]/g, ""), 10);
     if (!isNaN(num) && num >= 1 && num <= 604) {
       goToPage(num);
-      setPageInput("");
-      setShowJumpPanel(false);
+      closeJumpPanel(true);
     }
   };
 
@@ -657,7 +705,7 @@ export default function QuranInteractivePicker({
     const boundaryPage = quranData?.juzBoundaries?.[juzNum]?.page;
     if (boundaryPage) {
       goToPage(boundaryPage);
-      setShowJumpPanel(false);
+      closeJumpPanel(true);
     }
   };
 
@@ -722,156 +770,178 @@ export default function QuranInteractivePicker({
             تصفّح صفحات مصحف المدينة ذات الخمسة عشر سطراً وانقر لتحديد البداية والنهاية
           </DialogPrimitive.Description>
 
-          {/* ١. الشريط العلوي المدمج (اسم السورة + الجزء + رقم الصفحة + القفز السريع + إغلاق) */}
-          <header className="shrink-0 bg-card border-b border-border/60 px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1 shrink-0">
+          {/* ١. حاوية الشريط العلوي ولوحة القفز السريع العائمة (لا تغيّر ارتفاع المصحف أبداً) */}
+          <div className="relative shrink-0 z-30">
+            <header className="bg-card border-b border-border/60 px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handlePrevPage}
+                  disabled={currentPage <= (planStartPage || 1)}
+                  aria-label="الصفحة السابقة"
+                  className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-foreground transition-colors duration-150 hover:border-primary hover:text-primary disabled:opacity-40"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextPage}
+                  disabled={currentPage >= (planEndPage || 604)}
+                  aria-label="الصفحة التالية"
+                  className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-foreground transition-colors duration-150 hover:border-primary hover:text-primary disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* زر فتح لوحة القفز السريع (السورة / الجزء / رقم الصفحة) */}
               <button
                 type="button"
-                onClick={handlePrevPage}
-                disabled={currentPage <= (planStartPage || 1)}
-                aria-label="الصفحة السابقة"
-                className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-foreground transition-colors duration-150 hover:border-primary hover:text-primary disabled:opacity-40"
+                onClick={() => {
+                  if (showJumpPanel) {
+                    closeJumpPanel(true);
+                  } else {
+                    setShowJumpPanel(true);
+                  }
+                }}
+                className="flex-1 min-w-0 max-w-sm h-8 px-2.5 rounded-xl border border-input bg-background flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-foreground transition-colors duration-150 hover:border-primary"
               >
-                <ChevronRight className="w-4 h-4" />
+                <span className="truncate leading-normal">{headerSurahName}</span>
+                {pageInfo?.juzu ? (
+                  <>
+                    <span className="text-muted-foreground/60 shrink-0">·</span>
+                    <span className="text-muted-foreground font-medium whitespace-nowrap shrink-0">
+                      ج{"\u00A0"}{toArabicNumbers(pageInfo.juzu)}
+                    </span>
+                  </>
+                ) : null}
+                <span className="text-muted-foreground/60 shrink-0">·</span>
+                <span className="text-primary font-bold whitespace-nowrap shrink-0">
+                  ص{"\u00A0"}{toArabicNumbers(currentPage)}
+                </span>
+                <ChevronDown className={`w-3.5 h-3.5 text-muted-foreground shrink-0 transition-transform ${showJumpPanel ? "rotate-180" : ""}`} />
               </button>
+
               <button
                 type="button"
-                onClick={handleNextPage}
-                disabled={currentPage >= (planEndPage || 604)}
-                aria-label="الصفحة التالية"
-                className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-foreground transition-colors duration-150 hover:border-primary hover:text-primary disabled:opacity-40"
+                onClick={() => onOpenChange && onOpenChange(false)}
+                aria-label="إغلاق المصحف"
+                className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-muted-foreground transition-colors duration-150 hover:border-primary hover:text-foreground shrink-0"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <X className="w-4 h-4" />
               </button>
-            </div>
+            </header>
 
-            {/* زر فتح لوحة القفز السريع (السورة / الجزء / رقم الصفحة) */}
-            <button
-              type="button"
-              onClick={() => setShowJumpPanel((prev) => !prev)}
-              className="flex-1 min-w-0 max-w-sm h-8 px-2.5 rounded-xl border border-input bg-background flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-foreground transition-colors duration-150 hover:border-primary"
-            >
-              <span className="truncate leading-normal">{headerSurahName}</span>
-              {pageInfo?.juzu ? (
-                <>
-                  <span className="text-muted-foreground/60 shrink-0">·</span>
-                  <span className="text-muted-foreground font-medium whitespace-nowrap shrink-0">
-                    ج{"\u00A0"}{toArabicNumbers(pageInfo.juzu)}
-                  </span>
-                </>
-              ) : null}
-              <span className="text-muted-foreground/60 shrink-0">·</span>
-              <span className="text-primary font-bold whitespace-nowrap shrink-0">
-                ص{"\u00A0"}{toArabicNumbers(currentPage)}
-              </span>
-              <ChevronDown className={`w-3.5 h-3.5 text-muted-foreground shrink-0 transition-transform ${showJumpPanel ? "rotate-180" : ""}`} />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onOpenChange && onOpenChange(false)}
-              aria-label="إغلاق المصحف"
-              className="h-8 w-8 rounded-xl border border-input bg-background flex items-center justify-center text-muted-foreground transition-colors duration-150 hover:border-primary hover:text-foreground shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </header>
-
-          {/* لوحة القفز السريع (تنسدل أسفل الشريط العلوي عند الضغط على العنوان) */}
-          {showJumpPanel && (
-            <div className="shrink-0 bg-card border-b border-border/60 px-3 sm:px-4 py-3 shadow-md z-20">
-              <div className="max-w-md mx-auto space-y-3">
-                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-muted/60 border border-border/50">
-                  {[
-                    { id: "surah", label: "السور" },
-                    { id: "page", label: "رقم الصفحة" },
-                    { id: "juz", label: "الأجزاء" },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setJumpTab(tab.id)}
-                      className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                        jumpTab === tab.id
-                          ? "bg-primary text-primary-foreground shadow-sm"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {jumpTab === "surah" && (
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2 h-9 px-3 rounded-xl border border-input bg-background transition-colors duration-150 hover:border-primary focus-within:border-primary">
-                      <Search className="w-4 h-4 text-muted-foreground shrink-0" />
-                      <input
-                        type="text"
-                        value={surahSearch}
-                        onChange={(e) => setSurahSearch(e.target.value)}
-                        placeholder="ابحث باسم السورة أو رقمها..."
-                        className="w-full bg-transparent outline-none text-sm text-foreground placeholder:text-muted-foreground"
-                        dir="rtl"
-                      />
-                    </div>
-                    <div className="max-h-48 overflow-y-auto grid grid-cols-2 gap-1.5 pe-1">
-                      {filteredSurahs.map((s) => (
+            {/* ✅ لوحة القفز السريع كطبقة عائمة مع خلفية تغلقها عند اللمس خارجها دون ضغط صفحة المصحف */}
+            {showJumpPanel && (
+              <>
+                <div
+                  aria-hidden="true"
+                  onClick={() => closeJumpPanel(true)}
+                  className="fixed inset-x-0 bottom-0 top-[45px] bg-background/45 backdrop-blur-[1px] z-20"
+                />
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute top-full inset-x-0 bg-card border-b border-border/70 px-3 sm:px-4 py-3 shadow-lg z-30"
+                >
+                  <div className="max-w-md mx-auto space-y-3">
+                    <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-muted/60 border border-border/50">
+                      {[
+                        { id: "surah", label: "السور" },
+                        { id: "page", label: "رقم الصفحة" },
+                        { id: "juz", label: "الأجزاء" },
+                      ].map((tab) => (
                         <button
-                          key={s.id}
+                          key={tab.id}
                           type="button"
-                          onClick={() => {
-                            goToPage(s.startPage);
-                            setShowJumpPanel(false);
-                          }}
-                          className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl border border-border/50 bg-background text-xs font-medium text-foreground hover:border-primary hover:bg-primary/10 hover:text-primary transition-colors text-right"
+                          onClick={() => setJumpTab(tab.id)}
+                          className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            jumpTab === tab.id
+                              ? "bg-primary text-primary-foreground shadow-sm"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
                         >
-                          <span className="truncate">{toArabicNumbers(s.id)}. {getCleanSurahName(s.id)}</span>
-                          <span className="text-[10px] text-muted-foreground shrink-0">ص{"\u00A0"}{toArabicNumbers(s.startPage)}</span>
+                          {tab.label}
                         </button>
                       ))}
                     </div>
-                  </div>
-                )}
 
-                {jumpTab === "page" && (
-                  <form onSubmit={handlePageJumpSubmit} className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={pageInput}
-                      onChange={(e) => setPageInput(e.target.value)}
-                      placeholder={`أدخل رقم الصفحة (١ - ${toArabicNumbers(604)})`}
-                      className="flex-1 h-10 px-3 rounded-xl border border-input bg-background text-sm text-foreground text-center outline-none transition-colors duration-150 hover:border-primary focus-visible:border-primary"
-                      dir="rtl"
-                    />
-                    <Button type="submit" className="h-10 rounded-xl px-5 text-sm font-semibold">
-                      انتقال
-                    </Button>
-                  </form>
-                )}
+                    {jumpTab === "surah" && (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2 h-9 px-3 rounded-xl border border-input bg-background transition-colors duration-150 hover:border-primary focus-within:border-primary">
+                          <Search className="w-4 h-4 text-muted-foreground shrink-0" />
+                          <input
+                            type="text"
+                            value={surahSearch}
+                            onChange={(e) => setSurahSearch(e.target.value)}
+                            placeholder="ابحث باسم السورة أو رقمها..."
+                            className="w-full bg-transparent outline-none text-sm text-foreground placeholder:text-muted-foreground"
+                            dir="rtl"
+                          />
+                        </div>
+                        <div className="max-h-48 overflow-y-auto grid grid-cols-2 gap-1.5 pe-1">
+                          {filteredSurahs.map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                goToPage(s.startPage);
+                                closeJumpPanel(true);
+                              }}
+                              className="flex items-center justify-between gap-1 px-2.5 py-2 rounded-xl border border-border/50 bg-background text-xs font-medium text-foreground hover:border-primary hover:bg-primary/10 hover:text-primary transition-colors text-right"
+                            >
+                              <span className="truncate">{toArabicNumbers(s.id)}. {getCleanSurahName(s.id)}</span>
+                              <span className="text-[10px] text-muted-foreground shrink-0">ص{"\u00A0"}{toArabicNumbers(s.startPage)}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
-                {jumpTab === "juz" && (
-                  <div className="max-h-48 overflow-y-auto grid grid-cols-5 gap-1.5 pe-1">
-                    {Array.from({ length: 30 }, (_, i) => i + 1).map((j) => (
-                      <button
-                        key={j}
-                        type="button"
-                        onClick={() => handleJuzJump(j)}
-                        className={`py-2 rounded-xl border text-xs font-semibold transition-colors ${
-                          pageInfo?.juzu === j
-                            ? "bg-primary text-primary-foreground border-primary"
-                            : "bg-background text-foreground border-border/60 hover:border-primary hover:text-primary"
-                        }`}
-                      >
-                        ج{"\u00A0"}{toArabicNumbers(j)}
-                      </button>
-                    ))}
+                    {jumpTab === "page" && (
+                      <form onSubmit={handlePageJumpSubmit} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={pageInput}
+                          onChange={(e) => setPageInput(e.target.value)}
+                          placeholder={`أدخل رقم الصفحة (١ - ${toArabicNumbers(604)})`}
+                          className="flex-1 h-10 px-3 rounded-xl border border-input bg-background text-sm text-foreground text-center outline-none transition-colors duration-150 hover:border-primary focus-visible:border-primary"
+                          dir="rtl"
+                        />
+                        <Button type="submit" className="h-10 rounded-xl px-5 text-sm font-semibold">
+                          انتقال
+                        </Button>
+                      </form>
+                    )}
+
+                    {jumpTab === "juz" && (
+                      <div className="max-h-48 overflow-y-auto grid grid-cols-5 gap-1.5 pe-1">
+                        {Array.from({ length: 30 }, (_, i) => i + 1).map((j) => (
+                          <button
+                            key={j}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleJuzJump(j);
+                            }}
+                            className={`py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                              pageInfo?.juzu === j
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "bg-background text-foreground border-border/60 hover:border-primary hover:text-primary"
+                            }`}
+                          >
+                            ج{"\u00A0"}{toArabicNumbers(j)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            </div>
-          )}
+                </div>
+              </>
+            )}
+          </div>
 
           {/* ٢. جسم صفحة المصحف (استغلال كامل لعرض الهاتف + ورقة مصحف دافئة بلا هوامش مزدوجة) */}
           <div
@@ -893,28 +963,35 @@ export default function QuranInteractivePicker({
                 </Button>
               </div>
             ) : (
-              <div className="mushaf-paper w-full max-w-[500px] h-full max-h-full rounded-xl sm:rounded-2xl border border-primary/20 shadow-sm flex flex-col justify-between px-2.5 py-1.5 sm:px-5 sm:py-2.5 overflow-hidden select-none">
-                {/* محتوى السطور الـ ١٥ (بحجم خط موحّد مطابق للصفحات القياسية بعد الصفحة الثانية) */}
+              <div className="mushaf-paper w-full max-w-[500px] h-full max-h-full rounded-xl sm:rounded-2xl border border-primary/20 shadow-sm flex flex-col justify-between px-2 py-1.5 sm:px-5 sm:py-2.5 overflow-hidden select-none">
+                {/* محتوى السطور الـ ١٥ (بحجم خط ولافتات سور موحّدة ١٠٠٪ عبر كامل المصحف) */}
                 <div
-                  ref={pageLinesRef}
+                  ref={setPageLinesNode}
                   dir="rtl"
-                  className={`mushaf-font flex-1 min-h-0 overflow-hidden flex flex-col w-full px-0.5 ${
+                  className={`mushaf-font flex-1 min-h-0 overflow-hidden flex flex-col w-full ${
                     isOpeningPage ? "justify-center gap-2 sm:gap-3" : "justify-between"
                   }`}
                 >
                   {pageLines.map((line, lineIdx) => {
-                    // ١) سطر عنوان السورة (ارتفاع مضبوط على سطر واحد لمنع تصغير خط صفحات السور المتعددة)
+                    // ١) سطر عنوان السورة (ارتفاع وحجم خط ثابتان بالبكسل من الحجم الموحّد فلا يتغيّران أبداً بين الصفحات)
                     if (line.t === "h") {
                       const sName = getCleanSurahName(line.s);
                       return (
                         <div
                           key={`h-${lineIdx}`}
                           data-mushaf-header="true"
-                          className="shrink-0 w-full h-[1.54em] flex items-center justify-center"
+                          style={{ height: "var(--mushaf-header-row-h, 28px)" }}
+                          className="shrink-0 w-full flex items-center justify-center"
                         >
-                          <div className="w-full max-w-[94%] h-[1.36em] px-3 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center gap-2.5">
+                          <div
+                            style={{ height: "var(--mushaf-header-box-h, 24px)" }}
+                            className="w-full max-w-[94%] px-3 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center gap-2.5"
+                          >
                             <span className="w-1.5 h-1.5 rotate-45 bg-primary/70 shrink-0" />
-                            <span className="font-heading font-bold text-[0.72em] text-foreground leading-none">
+                            <span
+                              style={{ fontSize: "var(--mushaf-header-font-size, 13px)" }}
+                              className="font-heading font-bold text-foreground leading-none whitespace-nowrap"
+                            >
                               سورة {sName}
                             </span>
                             <span className="w-1.5 h-1.5 rotate-45 bg-primary/70 shrink-0" />

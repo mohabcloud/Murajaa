@@ -48,6 +48,11 @@
         --chart-4: 158 40% 52%;
         --chart-5: 165 30% 52%;
         --radius: 0.75rem;
+
+        /* ✅ ألوان صفحة المصحف (ورقة عاجية دافئة + حبر داكن عالي التباين + علامات بلون الثيم) */
+        --mushaf-paper: 42 44% 96.5%;
+        --mushaf-ink: 162 28% 8%;
+        --mushaf-marker: var(--primary);
         
         /* الخطوط */
         --font-heading: 'Noto Sans Arabic', ui-sans-serif, system-ui, sans-serif;
@@ -90,6 +95,11 @@
         --chart-3: 36 52% 52%;
         --chart-4: 44 45% 62%;
         --chart-5: 32 40% 48%;
+
+        /* ✅ ألوان صفحة المصحف لثيم الحفظ (ورقة دافئة + حبر داكن + علامات ذهبية) */
+        --mushaf-paper: 42 48% 96.5%;
+        --mushaf-ink: 34 30% 9%;
+        --mushaf-marker: var(--primary);
     }
 
     .dark {
@@ -141,6 +151,11 @@
         --chart-3: 162 35% 48%;
         --chart-4: 158 45% 60%;
         --chart-5: 165 30% 55%;
+
+        /* ✅ ألوان صفحة المصحف في الوضع المظلم (تباين عالٍ مريح للعين مع علامات زمردية واضحة) */
+        --mushaf-paper: 162 24% 9.5%;
+        --mushaf-ink: 42 22% 93%;
+        --mushaf-marker: var(--accent);
         
         /* ألوان الـ Sidebar */
         --sidebar-background: 240 5.9% 10%;
@@ -178,6 +193,11 @@
         --chart-3: 36 50% 52%;
         --chart-4: 44 45% 65%;
         --chart-5: 32 40% 50%;
+
+        /* ✅ ألوان صفحة المصحف لثيم الحفظ في الوضع المظلم */
+        --mushaf-paper: 38 18% 9.5%;
+        --mushaf-ink: 45 35% 93%;
+        --mushaf-marker: var(--accent);
     }
 }
 
@@ -200,16 +220,36 @@
 /* ================================================================ */
 /*  ✅ أنماط واجهة مصحف المدينة الحقيقي (١٥ سطراً · QPC Hafs)       */
 /* ================================================================ */
+.mushaf-paper {
+    background-color: hsl(var(--mushaf-paper));
+    color: hsl(var(--mushaf-ink));
+}
+
 .mushaf-font {
     font-family: 'QPC Hafs', 'Scheherazade New', 'Noto Naskh Arabic', serif;
     font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
-    -webkit-font-smoothing: antialiased;
+    color: hsl(var(--mushaf-ink));
+    text-rendering: optimizeLegibility;
+    /* ✅ تعزيز بصري دقيق لسماكة الحبر في الوضع الفاتح دون تشويه وصلات الحروف أو التشكيل */
+    text-shadow: 0.22px 0 0 currentColor;
+}
+
+.dark .mushaf-font {
+    text-shadow: none;
 }
 
 .mushaf-line-justify {
     text-align: justify;
     text-align-last: justify;
     text-justify: inter-word;
+}
+
+.mushaf-ayah-marker {
+    color: hsl(var(--mushaf-marker));
+    font-size: 1.08em;
+    line-height: 1;
+    /* ✅ إبقاء الرقم داخل زخرفة الآية حاداً ونقياً بلا ظل إضافي */
+    text-shadow: none;
 }
 
 .mushaf-ayah-segment {

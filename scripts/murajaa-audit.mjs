@@ -638,7 +638,8 @@ async function runAudit() {
   lines.push(`- **توزيع أحجام الخط:** \`${JSON.stringify(report.mushaf604.fontSizes)}\``);
   lines.push(`- **توزيع ارتفاعات لافتات السور:** \`${JSON.stringify(report.mushaf604.headerHeights)}\``);
   lines.push(`- **توزيع أحجام خط أسماء السور:** \`${JSON.stringify(report.mushaf604.headerFontSizes)}\``);
-  lines.push(`- **عدد الأسطر التي احتاجت تكثيفاً أفقياً لطيفاً (`scaleX`):** ${report.mushaf604.scaledLinesCount} (أدنى نسبة: \`${report.mushaf604.minScaleX}\` في صفحة ${report.mushaf604.minScaleXPage ?? "—"})`);
+  // ✅ تهريب علامتي backtick حول scaleX داخل النص القالبي
+  lines.push(`- **عدد الأسطر التي احتاجت تكثيفاً أفقياً لطيفاً (\`scaleX\`):** ${report.mushaf604.scaledLinesCount} (أدنى نسبة: \`${report.mushaf604.minScaleX}\` في صفحة ${report.mushaf604.minScaleXPage ?? "—"})`);
   lines.push(
     `- **صفحات بها التفاف سطور (${report.mushaf604.wrappedPages.length}):** ${
       report.mushaf604.wrappedPages.length

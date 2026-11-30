@@ -3,7 +3,7 @@ import { initializeApp, getApps } from "firebase/app";
 import {
   getAuth,
   GoogleAuthProvider,
-  signInWithPopup,
+  signInWithCredential,
   signOut,
   onAuthStateChanged,
 } from "firebase/auth";
@@ -16,16 +16,22 @@ import {
   onSnapshot,
 } from "firebase/firestore";
 
-// ✅ إعدادات مشروع MurajaaApp (بدون Analytics + توجيه المصادقة عبر murajaa.pages.dev)
+// ✅ إعدادات مشروع MurajaaApp (بدون Analytics للحفاظ على الخصوصية)
 const firebaseConfig = {
   apiKey: "AIzaSyDdYMUplqU2ATNSBXPopZ0o70IMvrDP5g0",
-  // ✅ عرض نطاق التطبيق الرسمي بدلاً من murajaaapp-9667e.firebaseapp.com في شاشة دخول Google
-  authDomain: "murajaa.pages.dev",
+  authDomain: "murajaaapp-9667e.firebaseapp.com",
   projectId: "murajaaapp-9667e",
   storageBucket: "murajaaapp-9667e.firebasestorage.app",
   messagingSenderId: "239356475817",
   appId: "1:239356475817:web:60bcf48b435c2bcf31ecb8",
 };
+
+// ✅ معرّف عميل OAuth الخاص بمشروع MurajaaApp لتسجيل الدخول المباشر عبر GIS دون المرور بـ /__/auth/handler
+const GOOGLE_CLIENT_ID =
+  import.meta.env.VITE_FIREBASE_GOOGLE_CLIENT_ID ||
+  "239356475817-fcvslua714r749suoh6oe3u8duj8vkuh.apps.googleusercontent.com";
+const GOOGLE_SCOPES = "openid email profile";
+const GIS_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
 
 const PLANS_KEY = "quran_review_plans_v2";
 const ACTIVE_KEY = "quran_active_plan_id";
@@ -44,10 +50,12 @@ try {
   db = getFirestore(app);
 }
 
-const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: "select_account" });
-
 let currentUser = auth.currentUser || null;
+
+// ✅ حارس تهيئة أحادي لمكتبة Google Identity Services
+let gisInitPromise = null;
+let tokenClient = null;
+let activeTokenCallbacks = null;
 
 onAuthStateChanged(auth, (user) => {
   currentUser = user || null;
@@ -55,6 +63,101 @@ onAuthStateChanged(auth, (user) => {
 
 function isBrowserOnline() {
   return typeof navigator === "undefined" ? true : navigator.onLine;
+}
+
+function mapAuthError(err) {
+  const code = err?.code || err?.error || err?.type || "";
+  if (
+    code === "popup_closed" ||
+    code === "access_denied" ||
+    code === "auth/popup-closed-by-user" ||
+    code === "auth/cancelled-popup-request"
+  ) {
+    const cancelError = new Error("تم إلغاء تسجيل الدخول.");
+    cancelError.isCancelled = true;
+    return cancelError;
+  }
+  if (code === "popup_failed_to_open" || code === "auth/popup-blocked") {
+    return new Error(
+      "حظر المتصفح نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً."
+    );
+  }
+  if (code === "auth/network-request-failed") {
+    return new Error("تعذّر الاتصال بخوادم Google. تأكّد من اتصالك بالإنترنت وحاول مجدداً.");
+  }
+  if (code === "invalid_client") {
+    return new Error("معرّف عميل Google OAuth غير مطابق. تأكّد من صحة Client ID في الإعدادات.");
+  }
+  return new Error(err?.message || "تعذّر تسجيل الدخول بحساب Google.");
+}
+
+// ✅ تهيئة مكتبة Google Identity Services مسبقاً عند توفر الإنترنت (بشكل آمن ومقاوم للعمل أوفلاين)
+export function initGoogleIdentity() {
+  if (typeof window === "undefined") return Promise.resolve(false);
+  if (!isBrowserOnline()) return Promise.resolve(false);
+  if (tokenClient) return Promise.resolve(true);
+  if (gisInitPromise) return gisInitPromise;
+
+  gisInitPromise = new Promise((resolve, reject) => {
+    const setupClient = () => {
+      if (!window.google?.accounts?.oauth2) {
+        gisInitPromise = null;
+        reject(new Error("تعذّر تهيئة خدمة تسجيل الدخول من Google."));
+        return;
+      }
+
+      tokenClient = window.google.accounts.oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope: GOOGLE_SCOPES,
+        callback: (resp) => {
+          const handlers = activeTokenCallbacks;
+          activeTokenCallbacks = null;
+          if (handlers?.onResponse) handlers.onResponse(resp);
+        },
+        error_callback: (err) => {
+          const handlers = activeTokenCallbacks;
+          activeTokenCallbacks = null;
+          if (handlers?.onError) handlers.onError(err);
+        },
+      });
+      resolve(true);
+    };
+
+    if (window.google?.accounts?.oauth2) {
+      setupClient();
+      return;
+    }
+
+    const existingScript = document.querySelector(`script[src="${GIS_SCRIPT_SRC}"]`);
+    if (existingScript) {
+      existingScript.addEventListener("load", setupClient, { once: true });
+      existingScript.addEventListener(
+        "error",
+        () => {
+          existingScript.remove();
+          gisInitPromise = null;
+          reject(new Error("فشل تحميل خدمة تسجيل الدخول من Google."));
+        },
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src = GIS_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    script.onload = setupClient;
+    script.onerror = () => {
+      // ✅ حذف السكربت الفاشل لتنجح إعادة المحاولة تلقائياً عند عودة الإنترنت
+      script.remove();
+      gisInitPromise = null;
+      reject(new Error("فشل تحميل خدمة تسجيل الدخول من Google."));
+    };
+    document.body.appendChild(script);
+  });
+
+  return gisInitPromise;
 }
 
 // ✅ تنظيف الكائنات من أي قيم undefined قبل الحفظ في Firestore
@@ -137,7 +240,7 @@ function getUserDocRef(uid) {
   return doc(db, "users", uid);
 }
 
-// ✅ ١. مراقبة حالة تسجيل الدخول (تستعيد الجلسة تلقائياً حتى بعد إغلاق التطبيق ولأسابيع)
+// ✅ ١. مراقبة حالة تسجيل الدخول (تستعيد الجلسة الدائمة تلقائياً حتى بعد إغلاق التطبيق ولأسابيع)
 export function subscribeToAuthState(callback) {
   return onAuthStateChanged(auth, (user) => {
     currentUser = user || null;
@@ -153,7 +256,7 @@ export function checkSignedIn() {
   return Boolean(getCurrentUser());
 }
 
-// ✅ ٢. تسجيل الدخول بحساب Google (بجلسة دائمة دون قيد الساعة)
+// ✅ ٢. تسجيل الدخول عبر GIS ثم إنشاء جلسة Firebase دائمة (يعمل بسلاسة في المتصفح وتطبيق PWA المثبّت معاً)
 export async function signInWithGoogle() {
   if (!isBrowserOnline()) {
     throw new Error(
@@ -174,32 +277,53 @@ export async function signInWithGoogle() {
     );
   }
 
+  if (!tokenClient) {
+    await initGoogleIdentity();
+  }
+  if (!tokenClient) {
+    throw new Error("خدمة تسجيل الدخول من Google غير جاهزة بعد. حاول مجدداً.");
+  }
+
+  const accessToken = await new Promise((resolve, reject) => {
+    activeTokenCallbacks = {
+      onResponse: (resp) => {
+        if (resp?.error) {
+          reject(mapAuthError(resp));
+          return;
+        }
+        if (!resp?.access_token) {
+          reject(new Error("لم يتم استلام رمز الدخول من Google."));
+          return;
+        }
+        resolve(resp.access_token);
+      },
+      onError: (err) => {
+        reject(mapAuthError(err));
+      },
+    };
+
+    try {
+      tokenClient.requestAccessToken({ prompt: "select_account" });
+    } catch (err) {
+      activeTokenCallbacks = null;
+      reject(mapAuthError(err));
+    }
+  });
+
   try {
-    const result = await signInWithPopup(auth, googleProvider);
+    // ✅ تحويل رمز Google المؤقت إلى جلسة Firebase دائمة لا تنتهي بعد ساعة
+    const credential = GoogleAuthProvider.credential(null, accessToken);
+    const result = await signInWithCredential(auth, credential);
     currentUser = result.user;
     return result.user;
   } catch (err) {
-    const code = err?.code || "";
-    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-      const cancelError = new Error("تم إلغاء تسجيل الدخول.");
-      cancelError.isCancelled = true;
-      throw cancelError;
-    }
-    if (code === "auth/popup-blocked") {
-      throw new Error("حظر المتصفح نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً.");
-    }
-    if (code === "auth/unauthorized-domain") {
-      throw new Error("هذا النطاق غير مضاف في Authorized domains داخل إعدادات Firebase Authentication.");
-    }
-    if (code === "auth/network-request-failed") {
-      throw new Error("تعذّر الاتصال بخوادم Google. تأكّد من اتصالك بالإنترنت وحاول مجدداً.");
-    }
-    throw new Error(err?.message || "تعذّر تسجيل الدخول بحساب Google.");
+    throw mapAuthError(err);
   }
 }
 
 // ✅ ٣. تسجيل الخروج (يُعيد Promise بشكل متسق وتبقى البيانات المحلية محفوظة)
 export async function signOutFromCloud() {
+  activeTokenCallbacks = null;
   await signOut(auth);
   currentUser = null;
 }

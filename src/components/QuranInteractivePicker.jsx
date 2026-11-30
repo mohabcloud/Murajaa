@@ -39,6 +39,96 @@ const normalizeDigits = (val) => {
   return String(val).replace(/[٠-٩۰-۹]/g, (d) => map[d] || d);
 };
 
+// ✅ فصل زخرفة ورقم نهاية الآية بأمان دون تفكيك حروف OpenType في خط QPC Hafs
+const AYAH_MARKER_SPLIT_RE = /(\u06DD?[\u0660-\u0669\u06F0-\u06F9]+\u06DD?|\u06DD)/g;
+
+// ✅ الصفحات القياسية المرجعية (بعد الصفحة الثانية مباشرةً) لتوحيد حجم الخط في كامل المصحف
+const REFERENCE_MUSHAF_PAGES = [3, 4, 5];
+
+function renderFormattedAyahText(text) {
+  if (!text) return null;
+  const parts = String(text).split(AYAH_MARKER_SPLIT_RE);
+  if (parts.length === 1) return text;
+
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (idx % 2 === 1) {
+      return (
+        <span key={idx} className="mushaf-ayah-marker">
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+// ✅ قياس أكبر حجم خط قياسي يناسب صفحة ١٥ سطراً كاملة داخل أبعاد الورقة الحالية
+function measureReferencePageFitSize(probeEl, lines, availH, minSize, maxSize) {
+  probeEl.innerHTML = "";
+  const lineEls = [];
+
+  for (const line of lines) {
+    if (line.t !== "a") continue;
+    const div = document.createElement("div");
+    div.className = `shrink-0 w-full leading-[1.58] ${
+      line.c === 1 ? "text-center" : "mushaf-line-justify"
+    }`;
+
+    const segments = Array.isArray(line.g) ? line.g : [];
+    const fullText = segments.map((seg) => seg[2] || "").join(" ");
+    const parts = fullText.split(AYAH_MARKER_SPLIT_RE);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      if (i % 2 === 1) {
+        const span = document.createElement("span");
+        span.className = "mushaf-ayah-marker";
+        span.textContent = part;
+        div.appendChild(span);
+      } else {
+        div.appendChild(document.createTextNode(part));
+      }
+    }
+
+    probeEl.appendChild(div);
+    lineEls.push(div);
+  }
+
+  if (lineEls.length === 0) return maxSize;
+
+  const fitsProbe = (candidateSize) => {
+    probeEl.style.fontSize = `${candidateSize}px`;
+    const maxSingleLineH = candidateSize * 2.4;
+    let totalH = 0;
+    for (const el of lineEls) {
+      const h = el.getBoundingClientRect().height;
+      if (h > maxSingleLineH) return false;
+      totalH += h;
+    }
+    const projected15LinesH = (totalH / lineEls.length) * 15;
+    return projected15LinesH <= availH - 2;
+  };
+
+  if (fitsProbe(maxSize)) {
+    return Math.max(minSize, Math.floor(maxSize * 4) / 4);
+  }
+
+  let low = minSize;
+  let high = maxSize;
+  let best = minSize;
+  for (let i = 0; i < 10; i++) {
+    const mid = (low + high) / 2;
+    if (fitsProbe(mid)) {
+      best = mid;
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  return Math.max(minSize, Math.floor(best * 4) / 4);
+}
+
 function normalizeArabic(text) {
   if (!text) return "";
   return text
@@ -114,8 +204,9 @@ export default function QuranInteractivePicker({
   const [surahSearch, setSurahSearch] = useState("");
   const [pageInput, setPageInput] = useState("");
 
-  // ✅ قياس العرض والارتفاع معاً لضمان احتواء الـ ١٥ سطراً بالكامل دون أي تمرير رأسي
+  // ✅ قياس العرض والارتفاع معاً وتخزين حجم الخط المرجعي الموحّد لحجم الشاشة الحالي
   const pageLinesRef = useRef(null);
+  const standardFontCacheRef = useRef({ key: "", size: 0 });
   const [linesBoxSize, setLinesBoxSize] = useState({ width: 0, height: 0 });
 
   // ✅ تتبع السحب باللمس لتقليب الصفحات مثل المصحف الورقي
@@ -271,53 +362,110 @@ export default function QuranInteractivePicker({
   const headerSurahName = pageInfo?.startChapter ? getCleanSurahName(pageInfo.startChapter) : "القرآن الكريم";
   const isOpeningPage = currentPage === 1 || currentPage === 2;
 
-  // ✅ ضبط حجم الخط أفقياً ورأسياً قبل الرسم لمنع التفاف السطور ومنع أي تمرير لأعلى أو أسفل
+  // ✅ توحيد حجم الخط عبر الفاتحة وبداية البقرة والسور القصيرة والصفحات العادية بالاعتماد على قياس الصفحات القياسية (٣-٥)
   useLayoutEffect(() => {
     const container = pageLinesRef.current;
     if (!container || !linesBoxSize.width || !linesBoxSize.height || pageLines.length === 0) return;
 
-    const fitLines = () => {
+    const fitLines = (forceRecalcRef = false) => {
       const availW = Math.max(220, container.clientWidth);
       const availH = Math.max(220, container.clientHeight);
+      const minSize = 11.5;
 
-      const widthBased = isOpeningPage
-        ? Math.max(15, Math.min(26, availW / 14.8))
-        : Math.max(12, Math.min(22, availW / 20.6));
+      const rawMaxSize = Math.max(
+        minSize,
+        Math.min(28, availW / 12, (availH / 15) / 1.56)
+      );
 
-      const heightBased = isOpeningPage
-        ? Math.max(14, Math.min(26, (availH / Math.max(8, pageLines.length + 1)) / 1.78))
-        : Math.max(11.5, Math.min(22, (availH / Math.max(1, pageLines.length)) / 1.72));
+      const fontReadyFlag = document.fonts?.check?.('16px "QPC Hafs"') ? "1" : "0";
+      const cacheKey = `${Math.round(availW)}x${Math.round(availH)}x${fontReadyFlag}`;
 
-      let size = Math.round(Math.min(widthBased, heightBased) * 10) / 10;
-      container.style.fontSize = `${size}px`;
+      let standardSize = standardFontCacheRef.current.size;
+      if (forceRecalcRef || standardFontCacheRef.current.key !== cacheKey || !standardSize) {
+        const probe = document.createElement("div");
+        probe.dir = "rtl";
+        probe.className = "mushaf-font flex flex-col px-0.5";
+        probe.style.cssText = `position:fixed;top:-9999px;left:-9999px;width:${availW}px;box-sizing:border-box;visibility:hidden;pointer-events:none;z-index:-1;`;
+        document.body.appendChild(probe);
 
-      const ayahLines = container.querySelectorAll('[data-mushaf-ayah-line="true"]');
-
-      let guard = 0;
-      while (size > 10.5 && guard < 28) {
-        let needsShrink = container.scrollHeight > container.clientHeight + 1;
-
-        if (!needsShrink) {
-          for (const el of ayahLines) {
-            // ✅ فحص الارتفاع الفعلي للسطر لمنع التفاف أي سطر على سطرين
-            if (el.scrollHeight > size * 2.15 || el.getBoundingClientRect().height > size * 2.15) {
-              needsShrink = true;
-              break;
+        try {
+          const measured = [];
+          for (const refPage of REFERENCE_MUSHAF_PAGES) {
+            const refLines = getPageLines(refPage);
+            if (refLines && refLines.length > 0) {
+              measured.push(
+                measureReferencePageFitSize(probe, refLines, availH, minSize, rawMaxSize)
+              );
             }
+          }
+          if (measured.length > 0) {
+            measured.sort((a, b) => a - b);
+            standardSize = measured[Math.floor(measured.length / 2)];
+          } else {
+            standardSize = Math.floor(rawMaxSize * 4) / 4;
+          }
+        } finally {
+          probe.remove();
+        }
+
+        standardFontCacheRef.current = { key: cacheKey, size: standardSize };
+      }
+
+      // ✅ اعتماد الحجم القياسي الموحّد كحد أقصى وهدف أول لجميع الصفحات (الفاتحة، البقرة، السور القصيرة، والصفحات العادية)
+      const maxSize = Math.max(minSize, Math.min(rawMaxSize, standardSize));
+      const ayahLines = container.querySelectorAll('[data-mushaf-ayah-line="true"]');
+      const allLineNodes = Array.from(container.children);
+      const openingGapPx = isOpeningPage ? (window.innerWidth >= 640 ? 12 : 8) : 0;
+
+      const fits = (candidateSize) => {
+        container.style.fontSize = `${candidateSize}px`;
+
+        // ✅ ١) منع التفاف أي سطر آيات لسطرين عبر الارتفاع الهندسي لصندوق السطر
+        const maxSingleLineH = candidateSize * 2.4;
+        for (const el of ayahLines) {
+          if (el.getBoundingClientRect().height > maxSingleLineH) {
+            return false;
           }
         }
 
-        if (!needsShrink) break;
-        size = Math.round((size - 0.5) * 10) / 10;
-        container.style.fontSize = `${size}px`;
-        guard++;
+        // ✅ ٢) التحقق من استيعاب مجموع ارتفاعات السطور كلها داخل ارتفاع الورقة
+        let totalHeight = 0;
+        for (const node of allLineNodes) {
+          totalHeight += node.getBoundingClientRect().height;
+        }
+        if (isOpeningPage && allLineNodes.length > 1) {
+          totalHeight += (allLineNodes.length - 1) * openingGapPx;
+        }
+
+        return totalHeight <= availH - 2;
+      };
+
+      let best = minSize;
+      if (fits(maxSize)) {
+        best = maxSize;
+      } else {
+        let low = minSize;
+        let high = maxSize;
+        for (let i = 0; i < 10; i++) {
+          const mid = (low + high) / 2;
+          if (fits(mid)) {
+            best = mid;
+            low = mid;
+          } else {
+            high = mid;
+          }
+        }
       }
+
+      // ✅ تقريب آمن لأسفل بمضاعفات 0.25px لمنع أي التفاف ناتج عن كسور البكسل
+      const finalSize = Math.max(minSize, Math.floor(best * 4) / 4);
+      container.style.fontSize = `${finalSize}px`;
     };
 
-    fitLines();
+    fitLines(false);
     let cancelled = false;
     const onFontsDone = () => {
-      if (!cancelled) fitLines();
+      if (!cancelled) fitLines(true);
     };
     if (document.fonts?.ready) {
       document.fonts.ready.then(onFontsDone);
@@ -553,7 +701,7 @@ export default function QuranInteractivePicker({
         }}
         className={`mushaf-ayah-segment cursor-pointer ${extraClass}`}
       >
-        {text}
+        {renderFormattedAyahText(text)}
       </span>
     );
   };
@@ -725,9 +873,9 @@ export default function QuranInteractivePicker({
             </div>
           )}
 
-          {/* ٢. جسم صفحة المصحف (ارتفاع ثابت بالكامل بلا أي تمرير لأعلى أو أسفل + سحب أفقي للتقليب) */}
+          {/* ٢. جسم صفحة المصحف (استغلال كامل لعرض الهاتف + ورقة مصحف دافئة بلا هوامش مزدوجة) */}
           <div
-            className="flex-1 min-h-0 overflow-hidden flex items-center justify-center px-2 py-1.5 sm:px-4 sm:py-2.5 touch-pan-x"
+            className="flex-1 min-h-0 overflow-hidden flex items-center justify-center px-1 py-1 sm:px-4 sm:py-2 touch-pan-x"
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
@@ -745,30 +893,31 @@ export default function QuranInteractivePicker({
                 </Button>
               </div>
             ) : (
-              <div className="w-full max-w-[470px] h-full max-h-full bg-card rounded-2xl border border-primary/25 ring-1 ring-primary/10 shadow-sm flex flex-col justify-between px-3 py-2 sm:px-5 sm:py-3 overflow-hidden select-none">
-                {/* محتوى السطور الـ ١٥ (مقاس أفقياً ورأسياً بدقة مع shrink-0 لمنع ضغط الأسطر) */}
+              <div className="mushaf-paper w-full max-w-[500px] h-full max-h-full rounded-xl sm:rounded-2xl border border-primary/20 shadow-sm flex flex-col justify-between px-2.5 py-1.5 sm:px-5 sm:py-2.5 overflow-hidden select-none">
+                {/* محتوى السطور الـ ١٥ (بحجم خط موحّد مطابق للصفحات القياسية بعد الصفحة الثانية) */}
                 <div
                   ref={pageLinesRef}
                   dir="rtl"
-                  className={`mushaf-font flex-1 min-h-0 overflow-hidden flex flex-col w-full text-foreground ${
+                  className={`mushaf-font flex-1 min-h-0 overflow-hidden flex flex-col w-full px-0.5 ${
                     isOpeningPage ? "justify-center gap-2 sm:gap-3" : "justify-between"
                   }`}
                 >
                   {pageLines.map((line, lineIdx) => {
-                    // ١) سطر عنوان السورة
+                    // ١) سطر عنوان السورة (ارتفاع مضبوط على سطر واحد لمنع تصغير خط صفحات السور المتعددة)
                     if (line.t === "h") {
                       const sName = getCleanSurahName(line.s);
                       return (
                         <div
                           key={`h-${lineIdx}`}
-                          className="shrink-0 w-full flex items-center justify-center my-0.5"
+                          data-mushaf-header="true"
+                          className="shrink-0 w-full h-[1.54em] flex items-center justify-center"
                         >
-                          <div className="w-full max-w-[92%] py-0.5 px-3 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center gap-2.5">
-                            <span className="w-1.5 h-1.5 rotate-45 bg-primary/60 shrink-0" />
-                            <span className="font-heading font-bold text-[0.76em] text-foreground leading-snug">
+                          <div className="w-full max-w-[94%] h-[1.36em] px-3 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center gap-2.5">
+                            <span className="w-1.5 h-1.5 rotate-45 bg-primary/70 shrink-0" />
+                            <span className="font-heading font-bold text-[0.72em] text-foreground leading-none">
                               سورة {sName}
                             </span>
-                            <span className="w-1.5 h-1.5 rotate-45 bg-primary/60 shrink-0" />
+                            <span className="w-1.5 h-1.5 rotate-45 bg-primary/70 shrink-0" />
                           </div>
                         </div>
                       );
@@ -779,7 +928,7 @@ export default function QuranInteractivePicker({
                       return (
                         <div
                           key={`b-${lineIdx}`}
-                          className="shrink-0 w-full text-center leading-[1.65] text-foreground/95 text-[0.95em]"
+                          className="shrink-0 w-full text-center leading-[1.58] text-[0.94em]"
                         >
                           بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ
                         </div>
@@ -818,7 +967,7 @@ export default function QuranInteractivePicker({
                         <div
                           key={`a-${lineIdx}`}
                           data-mushaf-ayah-line="true"
-                          className={`shrink-0 w-full leading-[1.7] rounded-[5px] bg-primary/20 ${
+                          className={`shrink-0 w-full leading-[1.58] rounded-[5px] bg-primary/20 ${
                             isCentered ? "text-center" : "mushaf-line-justify"
                           }`}
                         >
@@ -852,14 +1001,14 @@ export default function QuranInteractivePicker({
                       <div
                         key={`a-${lineIdx}`}
                         data-mushaf-ayah-line="true"
-                        className={`shrink-0 w-full leading-[1.7] ${
+                        className={`shrink-0 w-full leading-[1.58] ${
                           isCentered ? "text-center" : "mushaf-line-justify"
                         }`}
                       >
                         {runs.map((run, runIdx) => (
                           <React.Fragment key={`r-${runIdx}`}>
                             {run.type === "range" ? (
-                              <span className="bg-primary/20 text-foreground rounded-[5px] py-[1px]">
+                              <span className="bg-primary/20 text-inherit rounded-[5px] py-[1px]">
                                 {run.items.map((item, itemIdx) => (
                                   <React.Fragment key={`${item.st.key}:${item.idx}`}>
                                     {renderClickableSegment(item.seg, item.st)}
@@ -872,11 +1021,11 @@ export default function QuranInteractivePicker({
                                 const item = run.items[0];
                                 let singleClass = "py-[1px]";
                                 if (item.st.isStartOnly) {
-                                  singleClass = "bg-primary/25 text-foreground rounded-[5px] py-[1px]";
+                                  singleClass = "bg-primary/25 text-inherit rounded-[5px] py-[1px]";
                                 } else if (item.st.isHint) {
-                                  singleClass = "bg-primary/25 text-foreground rounded-[5px] py-[1px] ring-1 ring-primary/40";
+                                  singleClass = "bg-primary/25 text-inherit rounded-[5px] py-[1px] ring-1 ring-primary/40";
                                 } else if (item.st.isHovered) {
-                                  singleClass = "bg-primary/10 text-foreground rounded-[5px] py-[1px]";
+                                  singleClass = "bg-primary/10 text-inherit rounded-[5px] py-[1px]";
                                 }
                                 return renderClickableSegment(item.seg, item.st, singleClass);
                               })()
@@ -889,13 +1038,13 @@ export default function QuranInteractivePicker({
                   })}
                 </div>
 
-                {/* ✅ رقم الصفحة داخل زخرفة متوازنة أسفل الورقة بخط Scheherazade New الواضح */}
-                <div className="shrink-0 pt-1.5 mt-1 flex items-center justify-center gap-3">
-                  <span className="h-px flex-1 max-w-[68px] bg-gradient-to-l from-primary/30 to-transparent" />
-                  <span className="font-serif inline-flex items-center justify-center px-3 py-0.5 rounded-full bg-primary/5 border border-primary/20 text-sm font-bold leading-none text-foreground/85">
+                {/* ✅ رقم الصفحة داخل زخرفة مدمجة أسفل الورقة بخط Scheherazade New الواضح */}
+                <div className="shrink-0 pt-1 mt-0.5 flex items-center justify-center gap-3">
+                  <span className="h-px flex-1 max-w-[68px] bg-gradient-to-l from-primary/35 to-transparent" />
+                  <span className="font-serif inline-flex items-center justify-center px-3 py-0.5 rounded-full bg-primary/10 border border-primary/25 text-xs sm:text-sm font-bold leading-none text-foreground">
                     {toArabicNumbers(currentPage)}
                   </span>
-                  <span className="h-px flex-1 max-w-[68px] bg-gradient-to-r from-primary/30 to-transparent" />
+                  <span className="h-px flex-1 max-w-[68px] bg-gradient-to-r from-primary/35 to-transparent" />
                 </div>
               </div>
             )}
@@ -903,7 +1052,7 @@ export default function QuranInteractivePicker({
 
           {/* ٣. الشريط السفلي الثابت (سطر واحد مضغوط للأزرار السريعة لا يغيّر ارتفاع المصحف أبداً) */}
           <footer className="shrink-0 bg-card border-t border-border/60 px-2.5 sm:px-4 py-2">
-            <div className="max-w-[470px] mx-auto space-y-2">
+            <div className="max-w-[500px] mx-auto space-y-2">
               {/* شريط الأدوات السريعة في سطر واحد ثابت */}
               <div className="flex items-center justify-between gap-1.5 flex-nowrap">
                 <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">

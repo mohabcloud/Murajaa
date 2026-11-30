@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import {
+  initGoogleIdentity,
   subscribeToAuthState,
   signInWithGoogle,
   signOutFromCloud,
@@ -193,6 +194,14 @@ export default function Home() {
     }
   }, []);
 
+  // ✅ تهيئة مسبقة صامتة لمكتبة Google Identity عند توفر الإنترنت حتى تفتح نافذة الدخول فوراً دون حظر
+  useEffect(() => {
+    if (!navigator.onLine) return;
+    initGoogleIdentity().catch((err) => {
+      console.warn("⚠️ Google Identity preload skipped:", err);
+    });
+  }, []);
+
   // ✅ الاستماع الدائم لحالة الحساب في Firebase + المزامنة اللحظية الصامتة مع الأجهزة الأخرى
   useEffect(() => {
     let unsubscribeSnapshot = null;
@@ -233,6 +242,7 @@ export default function Home() {
   useEffect(() => {
     const handleOnline = async () => {
       setIsOnline(true);
+      initGoogleIdentity().catch(() => {});
       if (!checkSignedIn()) return;
       try {
         const plans = await syncWithCloud();

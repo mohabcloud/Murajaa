@@ -487,8 +487,8 @@ async function runAudit() {
       addCheck("create-memo-plan", "إنشاء خطة حفظ بنظام التناوب وثبات الثيم الذهبي", "fail", `data-plan-theme=${memoDashHealth.themeAttr}`);
     }
 
-    // ٨) اختبار تعديل الخطة (Edit Sheet)
-    await page.locator("button:has(svg.lucide-pencil)").first().click();
+    // ٨) اختبار تعديل الخطة (Edit Sheet) باستخدام aria-label الدلالي
+    await page.getByRole("button", { name: "تعديل الخطة" }).first().click();
     await page.getByText("تعديل الخطة").first().waitFor({ state: "visible", timeout: 5000 });
     await inspectViewportHealth(page, "نافذة تعديل الخطة", "360x800");
     await page.getByRole("button", { name: "إلغاء" }).first().click();
@@ -508,7 +508,7 @@ async function runAudit() {
       addCheck("export-backup-json", "تصدير النسخة الاحتياطية JSON والتحقق من محتواها", "fail", "الملف المصدّر لا يحتوي على الخطتين");
     }
 
-    // ١٠) اختبار التبديل بين الخطط وحذف خطة عبر AlertDialog
+    // ١٠) اختبار التبديل بين الخطط وحذف خطة عبر AlertDialog باستخدام aria-label الدلالي
     await page.locator('button:has-text("خطة اختبار حفظ")').first().click();
     await page.getByRole("menuitem", { name: /خطة اختبار مراجعة/ }).click();
     await waitFrames(page, 2);
@@ -519,7 +519,7 @@ async function runAudit() {
       addCheck("switch-plan-theme", "التبديل بين خطة الحفظ والمراجعة وعودة الثيم الزمردي", "fail", `بقي الثيم على: ${switchedTheme}`);
     }
 
-    await page.locator("button:has(svg.lucide-trash-2)").first().click();
+    await page.getByRole("button", { name: "حذف الخطة" }).first().click();
     await page.getByRole("alertdialog").waitFor({ state: "visible", timeout: 5000 });
     await page.getByRole("alertdialog").getByRole("button", { name: "حذف" }).click();
     await page.getByText("تم حذف الخطة").waitFor({ state: "visible", timeout: 5000 });
@@ -638,7 +638,6 @@ async function runAudit() {
   lines.push(`- **توزيع أحجام الخط:** \`${JSON.stringify(report.mushaf604.fontSizes)}\``);
   lines.push(`- **توزيع ارتفاعات لافتات السور:** \`${JSON.stringify(report.mushaf604.headerHeights)}\``);
   lines.push(`- **توزيع أحجام خط أسماء السور:** \`${JSON.stringify(report.mushaf604.headerFontSizes)}\``);
-  // ✅ تهريب علامتي backtick حول scaleX داخل النص القالبي
   lines.push(`- **عدد الأسطر التي احتاجت تكثيفاً أفقياً لطيفاً (\`scaleX\`):** ${report.mushaf604.scaledLinesCount} (أدنى نسبة: \`${report.mushaf604.minScaleX}\` في صفحة ${report.mushaf604.minScaleXPage ?? "—"})`);
   lines.push(
     `- **صفحات بها التفاف سطور (${report.mushaf604.wrappedPages.length}):** ${

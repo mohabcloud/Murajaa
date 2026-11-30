@@ -235,7 +235,15 @@ export default function Dashboard({ plan, allPlans, onPlanUpdate, onDeletePlan, 
               <TooltipProvider>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Button type="button" variant="outline" size="sm" onClick={() => onEditPlan(plan)} className="h-10 w-10 p-0 border-primary/25 hover:bg-primary/10 flex items-center justify-center">
+                    {/* ✅ إضافة aria-label صريح لزر تعديل الخطة لتحسين إمكانية الوصول */}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label="تعديل الخطة"
+                      onClick={() => onEditPlan(plan)}
+                      className="h-10 w-10 p-0 border-primary/25 hover:bg-primary/10 flex items-center justify-center"
+                    >
                       <Pencil className="w-4 h-4 shrink-0" />
                     </Button>
                   </TooltipTrigger>
@@ -250,7 +258,14 @@ export default function Dashboard({ plan, allPlans, onPlanUpdate, onDeletePlan, 
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <AlertDialogTrigger asChild>
-                        <Button type="button" variant="outline" size="sm" className="h-10 w-10 p-0 text-destructive border-destructive/25 hover:bg-destructive/10 hover:text-destructive flex items-center justify-center">
+                        {/* ✅ إضافة aria-label صريح لزر حذف الخطة لتحسين إمكانية الوصول */}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          aria-label="حذف الخطة"
+                          className="h-10 w-10 p-0 text-destructive border-destructive/25 hover:bg-destructive/10 hover:text-destructive flex items-center justify-center"
+                        >
                           <Trash2 className="w-4 h-4 shrink-0" />
                         </Button>
                       </AlertDialogTrigger>

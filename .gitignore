@@ -34,3 +34,4 @@ node_modules
 dist
 dev-dist
 oauth_client.json
+audit-report

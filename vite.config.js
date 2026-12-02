@@ -26,6 +26,20 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    // ✅ بديل فارغ لوحدة virtual:pwa-register عند بناء APK لأن VitePWA معطّل في نسخة أندرويد
+    isCapacitorBuild && {
+      name: 'stub-pwa-register',
+      resolveId(id) {
+        if (id === 'virtual:pwa-register') return '\0virtual:pwa-register';
+        return null;
+      },
+      load(id) {
+        if (id === '\0virtual:pwa-register') {
+          return 'export function registerSW() { return () => {}; }';
+        }
+        return null;
+      },
+    },
     // ✅ تفعيل وضع التطبيق التقدمي (Offline-First PWA) على الويب فقط مع إصلاح إعادة توجيه Cloudflare Pages
     !isCapacitorBuild &&
       VitePWA({

@@ -13,25 +13,31 @@ import '@fontsource/scheherazade-new/400.css'
 import '@fontsource/scheherazade-new/700.css'
 import App from '@/App.jsx'
 import '@/index.css'
+import { isNativeApp, initNativeAndroidHandlers } from '@/lib/nativeBridge'
 
-// ✅ تسجيل Service Worker بالتحديث الصامت التلقائي وفحص التحديث فور عودة الإنترنت أو إعادة فتح التطبيق
-registerSW({
-  immediate: true,
-  onRegisteredSW(_swUrl, registration) {
-    if (!registration) return
-    const checkForUpdate = () => {
-      if (navigator.onLine) {
-        registration.update().catch(() => {})
+if (isNativeApp()) {
+  // ✅ داخل تطبيق الأندرويد (Capacitor): تفعيل زر الرجوع وتجاوز تسجيل Service Worker لأن الملفات محزومة محلياً
+  initNativeAndroidHandlers()
+} else {
+  // ✅ في المتصفح وتطبيق PWA: تسجيل Service Worker بالتحديث الصامت التلقائي
+  registerSW({
+    immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return
+      const checkForUpdate = () => {
+        if (navigator.onLine) {
+          registration.update().catch(() => {})
+        }
       }
-    }
-    window.addEventListener('online', checkForUpdate)
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        checkForUpdate()
-      }
-    })
-  },
-})
+      window.addEventListener('online', checkForUpdate)
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkForUpdate()
+        }
+      })
+    },
+  })
+}
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <App />

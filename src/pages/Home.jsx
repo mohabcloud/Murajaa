@@ -19,6 +19,11 @@ import {
   checkSignedIn,
   subscribeToCloudChanges,
 } from "@/lib/firebaseSync";
+import {
+  isNativeApp,
+  syncNativeStatusBar,
+  exportJsonNative,
+} from "@/lib/nativeBridge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
@@ -111,7 +116,7 @@ export default function Home() {
   const [installPrompt, setInstallPrompt] = useState(null);
   const [isStandalone, setIsStandalone] = useState(() => {
     if (typeof window === "undefined") return false;
-    return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+    return isNativeApp() || window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   });
 
   const cloudTimeoutRef = useRef(null);
@@ -130,7 +135,7 @@ export default function Home() {
     ? draftPlanType
     : (activePlan?.planType || "review");
 
-  // ✅ مزامنة الثيم وكلاس dark ولون شريط الحالة قبل الرسم الأول (useLayoutEffect) ليتطابق تماماً مع خلفية الهيدر
+  // ✅ مزامنة الثيم وكلاس dark ولون شريط الحالة (على الويب وتطبيق أندرويد معاً) قبل الرسم الأول
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
 
@@ -140,17 +145,20 @@ export default function Home() {
       document.documentElement.removeAttribute("data-plan-theme");
     }
 
+    const color = isDark
+      ? (currentThemeType === "memorization" ? "#15130e" : "#0d1714")
+      : (currentThemeType === "memorization" ? "#fbf9f4" : "#f5f9f7");
+
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
-      const color = isDark
-        ? (currentThemeType === "memorization" ? "#15130e" : "#0d1714")
-        : (currentThemeType === "memorization" ? "#fbf9f4" : "#f5f9f7");
       themeColorMeta.setAttribute("content", color);
     }
+    syncNativeStatusBar(color, isDark);
   }, [currentThemeType, isDark]);
 
-  // ✅ التقاط حدث التثبيت لإتاحة زر "تثبيت التطبيق" للأجهزة الداعمة
+  // ✅ التقاط حدث التثبيت لإتاحة زر "تثبيت التطبيق" للأجهزة الداعمة في المتصفح فقط
   useEffect(() => {
+    if (isNativeApp()) return;
     const handleBeforeInstall = (e) => {
       e.preventDefault();
       setInstallPrompt(e);
@@ -449,18 +457,33 @@ export default function Home() {
     setEditingPlan(null);
   };
 
-  const handleExport = () => {
+  // ✅ دعم تصدير النسخة الاحتياطية عبر نظام المشاركة الأصلي في أندرويد وعبر التحميل المباشر في المتصفح
+  const handleExport = async () => {
     const plans = loadAllPlans();
     if (plans.length === 0) {
       showCustomToast("info", "لا توجد خطط", "ليس لديك أي خطط لحفظها كنسخة احتياطية.");
       return;
     }
+    const filename = `murajaa_backup_${getLocalToday()}.json`;
     const dataStr = JSON.stringify(plans, null, 2);
+
+    if (isNativeApp()) {
+      try {
+        await exportJsonNative(filename, dataStr);
+        showCustomToast("success", "تم تجهيز النسخة الاحتياطية", `تم تصدير ${toArabicNumbers(plans.length)} خطة بنجاح.`);
+      } catch (err) {
+        if (!/cancel/i.test(String(err?.message || ""))) {
+          showCustomToast("error", "تعذّر التصدير", err?.message || "حدث خطأ أثناء حفظ النسخة الاحتياطية.");
+        }
+      }
+      return;
+    }
+
     const blob = new Blob([dataStr], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `murajaa_backup_${getLocalToday()}.json`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -540,7 +563,7 @@ export default function Home() {
     border: isDark ? "hsl(var(--border))" : "#e2e8f0",
   };
 
-  const canInstallPwa = Boolean(installPrompt && !isStandalone);
+  const canInstallPwa = Boolean(installPrompt && !isStandalone && !isNativeApp());
   const cloudStatusLabel = !isOnline
     ? "لا يوجد اتصال بالإنترنت"
     : cloudConnected

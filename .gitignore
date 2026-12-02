@@ -35,3 +35,6 @@ dist
 dev-dist
 oauth_client.json
 audit-report
+android
+assets
+apk-output

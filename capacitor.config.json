@@ -1,0 +1,19 @@
+{
+  "appId": "com.murajaa.app",
+  "appName": "مُراجِع",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#3F6846"
+  },
+  "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "backgroundColor": "#3F6846",
+      "style": "DARK"
+    },
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": ["google.com"]
+    }
+  }
+}

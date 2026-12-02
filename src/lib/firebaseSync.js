@@ -15,6 +15,11 @@ import {
   setDoc,
   onSnapshot,
 } from "firebase/firestore";
+import {
+  isNativeApp,
+  nativeGoogleSignIn,
+  nativeGoogleSignOut,
+} from "@/lib/nativeBridge";
 
 // ✅ إعدادات مشروع MurajaaApp (بدون Analytics للحفاظ على الخصوصية)
 const firebaseConfig = {
@@ -26,7 +31,7 @@ const firebaseConfig = {
   appId: "1:239356475817:web:60bcf48b435c2bcf31ecb8",
 };
 
-// ✅ معرّف عميل OAuth الخاص بمشروع MurajaaApp لتسجيل الدخول المباشر عبر GIS دون المرور بـ /__/auth/handler
+// ✅ معرّف عميل OAuth الخاص بمشروع MurajaaApp لتسجيل الدخول المباشر عبر GIS في المتصفح
 const GOOGLE_CLIENT_ID =
   import.meta.env.VITE_FIREBASE_GOOGLE_CLIENT_ID ||
   "239356475817-fcvslua714r749suoh6oe3u8duj8vkuh.apps.googleusercontent.com";
@@ -52,7 +57,7 @@ try {
 
 let currentUser = auth.currentUser || null;
 
-// ✅ حارس تهيئة أحادي لمكتبة Google Identity Services
+// ✅ حارس تهيئة أحادي لمكتبة Google Identity Services على الويب
 let gisInitPromise = null;
 let tokenClient = null;
 let activeTokenCallbacks = null;
@@ -66,12 +71,15 @@ function isBrowserOnline() {
 }
 
 function mapAuthError(err) {
-  const code = err?.code || err?.error || err?.type || "";
+  const code = String(err?.code || err?.error || err?.type || "");
+  const message = String(err?.message || "");
+
   if (
     code === "popup_closed" ||
     code === "access_denied" ||
     code === "auth/popup-closed-by-user" ||
-    code === "auth/cancelled-popup-request"
+    code === "auth/cancelled-popup-request" ||
+    /cancel|canceled|cancelled|12501/i.test(`${code} ${message}`)
   ) {
     const cancelError = new Error("تم إلغاء تسجيل الدخول.");
     cancelError.isCancelled = true;
@@ -82,18 +90,27 @@ function mapAuthError(err) {
       "حظر المتصفح نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً."
     );
   }
-  if (code === "auth/network-request-failed") {
+  if (code === "auth/network-request-failed" || /network|offline|internet/i.test(message)) {
     return new Error("تعذّر الاتصال بخوادم Google. تأكّد من اتصالك بالإنترنت وحاول مجدداً.");
   }
   if (code === "invalid_client") {
     return new Error("معرّف عميل Google OAuth غير مطابق. تأكّد من صحة Client ID في الإعدادات.");
   }
-  return new Error(err?.message || "تعذّر تسجيل الدخول بحساب Google.");
+  if (
+    isNativeApp() &&
+    /default_web_client_id|10:|DEVELOPER_ERROR|No credentials available|google-services/i.test(`${code} ${message}`)
+  ) {
+    return new Error(
+      "يلزم ربط ملف google-services.json وبصمة SHA-1 في Firebase Console لتفعيل تسجيل الدخول داخل تطبيق الأندرويد."
+    );
+  }
+  return new Error(message || "تعذّر تسجيل الدخول بحساب Google.");
 }
 
-// ✅ تهيئة مكتبة Google Identity Services مسبقاً عند توفر الإنترنت (بشكل آمن ومقاوم للعمل أوفلاين)
+// ✅ تهيئة مكتبة Google Identity Services مسبقاً على الويب فقط (تطبيق أندرويد يستخدم المصادقة الأصلية)
 export function initGoogleIdentity() {
   if (typeof window === "undefined") return Promise.resolve(false);
+  if (isNativeApp()) return Promise.resolve(true);
   if (!isBrowserOnline()) return Promise.resolve(false);
   if (tokenClient) return Promise.resolve(true);
   if (gisInitPromise) return gisInitPromise;
@@ -256,12 +273,28 @@ export function checkSignedIn() {
   return Boolean(getCurrentUser());
 }
 
-// ✅ ٢. تسجيل الدخول عبر GIS ثم إنشاء جلسة Firebase دائمة (يعمل بسلاسة في المتصفح وتطبيق PWA المثبّت معاً)
+// ✅ ٢. تسجيل الدخول بحساب Google (مصادقة أصلية داخل تطبيق أندرويد، وGIS مباشرة في المتصفح وتطبيق PWA)
 export async function signInWithGoogle() {
   if (!isBrowserOnline()) {
     throw new Error(
       "أنت غير متصل بالإنترنت حالياً. ستبقى بياناتك محفوظة على جهازك حتى يعود الاتصال."
     );
+  }
+
+  // ✅ مسار تطبيق أندرويد (Capacitor)
+  if (isNativeApp()) {
+    try {
+      const { idToken, accessToken } = await nativeGoogleSignIn();
+      if (!idToken && !accessToken) {
+        throw new Error("لم يتم استلام رمز الدخول من Google.");
+      }
+      const credential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+      const result = await signInWithCredential(auth, credential);
+      currentUser = result.user;
+      return result.user;
+    } catch (err) {
+      throw mapAuthError(err);
+    }
   }
 
   // ⚠️ سياسة Google OAuth ترفض تسجيل الدخول من عناوين الشبكة الداخلية (LAN IPs)
@@ -324,6 +357,7 @@ export async function signInWithGoogle() {
 // ✅ ٣. تسجيل الخروج (يُعيد Promise بشكل متسق وتبقى البيانات المحلية محفوظة)
 export async function signOutFromCloud() {
   activeTokenCallbacks = null;
+  await nativeGoogleSignOut();
   await signOut(auth);
   currentUser = null;
 }

@@ -7,9 +7,6 @@ on:
         description: "اتركه فارغاً لفحص نسخة المستودع المبنية، أو اكتب https://murajaa.pages.dev"
         required: false
         default: ""
-  push:
-    branches:
-      - main
 
 jobs:
   audit:
@@ -70,4 +67,4 @@ jobs:
         with:
           name: murajaa-audit-report
           path: audit-report/
-          retention-days: 14
+          retention-days: 3

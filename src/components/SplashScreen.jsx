@@ -1,16 +1,18 @@
 // src/components/SplashScreen.jsx
 import React, { useEffect, useLayoutEffect, useState, useMemo } from 'react';
+import { syncNativeStatusBar } from '@/lib/nativeBridge';
 
 const SplashScreen = ({ onFinish }) => {
   const [stage, setStage] = useState(0);
   const [isMobile, setIsMobile] = useState(false);
 
-  // ✅ توحيد لون شريط الحالة مع الحافة العلوية لتدرج شاشة البداية لإزالة الشريط المقطوع في الأعلى
+  // ✅ توحيد لون شريط الحالة مع الحافة العلوية لتدرج شاشة البداية على الويب وتطبيق أندرويد معاً
   useLayoutEffect(() => {
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
       themeColorMeta.setAttribute('content', '#748C53');
     }
+    syncNativeStatusBar('#748C53', true);
   }, []);
 
   // الكشف عن نوع الجهاز
